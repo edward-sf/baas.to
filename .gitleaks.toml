@@ -1,0 +1,11 @@
+title = "baas.to gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow synthetic documentation and local dev placeholder files"
+paths = [
+  '''^\.env\.example$''',
+  '''^docker/postgres/init/01-init-roles\.sql$''',
+]
