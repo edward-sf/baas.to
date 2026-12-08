@@ -25,21 +25,25 @@ That review exposed several structural issues in the initial stack:
 We adopt the following refined architecture for `baas.to` `v1.0.0`:
 
 1. **Go 1.24+ Single Static Binary (`baas`):**
-   - HTTP API using `chi` + **`Huma`** (for strict schema validation and automatic OpenAPI 3.1 generation).
+   - HTTP management API using `chi` + **`Huma`** (for strict schema validation and automatic OpenAPI 3.1 generation). `POST /v1/ingest/{source_id}` mounts directly on plain `chi` with `http.MaxBytesReader` so HMAC verification inspects exact wire bytes (with its OpenAPI op registered explicitly on Huma).
    - Database access via **`pgx/v5`**, **`sqlc`** (compile-time type-safe SQL with zero ORM overhead on the ingest hot path), and **`goose`** migrations.
    - CLI via **`cobra`** inside the same binary (`baas serve`, `baas worker`, `baas migrate`, `baas simulate`, `baas routes apply`, `baas dlq replay`).
 2. **River (`riverqueue/river`) Transactional Postgres Queue:**
-   - Normalization and delivery jobs are enqueued inside the **same `pgx.Tx`** that commits `raw_events`, giving true atomic zero-drop durability with zero dual-write and no external broker required for single-node deployments.
+   - Isolated in a dedicated **`river` schema** (`rivermigrate` run as `baas_migrator`, `ALTER DEFAULT PRIVILEGES` granted to `baas_app`) so `sqlc` and tenant RLS never collide with River's internal tables.
+   - Normalization and delivery jobs are enqueued inside the **same `pgx.Tx`** that commits `raw_event_dedup` + `raw_events`, giving true atomic zero-drop durability with zero dual-write and no external broker required for single-node deployments.
+   - Insert-only River clients (`Queues: nil`) run in `baas serve` (no `LISTEN` connection → PgBouncer transaction-pooler safe), while `baas worker` supports direct connections or `PollOnly: true` behind poolers.
+   - Rate-limited deliveries use `river.JobSnooze`; final attempts and open circuit breakers escalate atomically to `dead_letter_events` inside `Worker.Work` Tx 2 (independent of River's `discarded` cleanup).
    - **Valkey / Redis (RESP-compatible) is strictly optional**, used only for multi-node distributed per-route rate limiting and shared circuit-breaker state (with an in-memory fallback for single-node self-hosting).
 3. **Provider-Agnostic PostgreSQL 16+ with Role-Separated RLS & Partition-Ready Schema:**
    - Target standard PostgreSQL 16+ with zero vendor lock-in (compatible with self-hosted Postgres, Neon, PlanetScale Postgres, RDS, Cloud SQL, or Supabase—no Supabase-specific extensions, PostgREST, or Auth required).
-   - Separate `baas_migrator` (table owner) and `baas_app` (`NOBYPASSRLS`, `FORCE ROW LEVEL SECURITY`) roles from `v0.1.0`, using narrow `SECURITY DEFINER` lookup functions for pre-tenant bootstrap (`source_id`, `api_key_hash`) and `NULLIF(current_setting('app.tenant_id', true), '')::uuid` guards for PgBouncer/transaction-pooler safety.
+   - Separate `baas_migrator` (table owner) and `baas_app` (`NOBYPASSRLS`, `FORCE ROW LEVEL SECURITY`) roles from `v0.1.0`, enforcing both `app.tenant_id` and `app.environment` via `SELECT set_config(..., $1, true)` inside explicit transactions (and `NULLIF(current_setting(..., true), '')` guards), paired with narrow `SECURITY DEFINER` lookup functions for pre-tenant bootstrap (`source_id`, `api_key_hash`). Delivery workers use a two-transaction sandwich so DB connections are never held across outbound HTTP calls.
+   - Separate unpartitioned **`raw_event_dedup`** (`PK (tenant_id, source_id, external_event_id)`) from append-only **`raw_events`** (`PK (created_at, id)` UUIDv7) so `raw_events` can range-partition cleanly without violating PostgreSQL's partition-key uniqueness rule; enforce `UNIQUE (tenant_id, raw_event_id)` on `canonical_events`.
    - Split financial storage into append-only **`ledger_entries`** + materialized **`transactions`** state projection.
-   - Use **UUIDv7** and partition-ready `(created_at, id)` keys on high-write tables (`raw_events`, `delivery_attempts`).
+   - Baseline AES-256-GCM signing-secret encryption (`key_version`) ships in `v0.1.0`, with rate-limited DB refresh on cached-source HMAC mismatch for zero-downtime multi-node rotation.
 4. **Socket-Level SSRF Defense:**
-   - Enforce outbound IP allow/deny rules inside Go's **`net.Dialer.Control`** after DNS resolution (blocking loopback, RFC1918, IPv4-mapped IPv6, link-local, CGNAT `100.64.0.0/10`, and cloud metadata `169.254.169.254`) while preserving TLS SNI and disabling redirects (`http.ErrUseLastResponse`).
-5. **Embedded Vite + React + TypeScript + Tailwind SPA:**
-   - Built to static assets with an OpenAPI-generated client and embedded into the `baas` binary via `//go:embed`—zero Node.js runtime in production. Dashboard authentication stays provider-agnostic (admin API key + generic OIDC / trusted reverse-proxy headers such as Cloudflare Access).
+   - Enforce outbound IP allow/deny rules inside Go's **`net.Dialer.Control`** after DNS resolution—calling `addr.Unmap()` and blocking loopback, RFC1918, `IsUnspecified()` (`0.0.0.0`/`::`), link-local, multicast, CGNAT (`100.64.0.0/10`), NAT64 (`64:ff9b::/96`), and cloud metadata (`169.254.169.254`)—while setting `Transport.Proxy = nil`, capping response reads with `io.LimitReader`, preserving TLS SNI, and disabling redirects (`http.ErrUseLastResponse`).
+5. **Embedded Vite + React + TypeScript + Tailwind SPA (`//go:build embed_ui`):**
+   - Built to static assets with an OpenAPI-generated client and gated behind `//go:build embed_ui` so default `go test ./...` and headless `go build` remain 100% Node-free. Production Docker/GoReleaser images build with `-tags embed_ui` (zero Node.js runtime in production). Dashboard authentication stays provider-agnostic (admin API key + generic OIDC / trusted reverse-proxy headers such as Cloudflare Access).
 
 ---
 

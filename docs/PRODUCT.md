@@ -40,23 +40,24 @@ Every team integrating payment gateways or Banking-as-a-Service (BaaS) APIs rebu
 
 ## 4. Five Non-Negotiable Financial Guarantees
 
-1. **Atomic Zero-Drop Ingestion (No Dual-Write):** Cryptographic signature verification, idempotent `raw_events` persistence (`UNIQUE (tenant_id, source_id, external_event_id)`), and **River** job insertion happen inside the **exact same Postgres transaction** before returning `202 Accepted`. There is no separate broker dual-write window between database commit and queue publish.
+1. **Atomic Zero-Drop Ingestion (No Dual-Write):** `POST /v1/ingest/{source_id}` runs as a plain `chi` raw-body handler (`http.MaxBytesReader`) so exact wire bytes are verified in constant time (`crypto/subtle.ConstantTimeCompare`). Idempotent deduplication (`raw_event_dedup`), append-only `raw_events` persistence, and **River** job insertion execute inside the **exact same `pgx.Tx`** before returning `202 Accepted` (or `200 OK` on duplicate). Signing secrets are AES-256-GCM encrypted at rest (`key_version`) from `v0.1.0`.
 2. **Exact Integer Money Arithmetic:** All monetary amounts are stored as `BIGINT` minor currency units (`amount_minor`, e.g., `1999` with `USD` = $19.99) alongside `CHAR(3)` ISO-4217 currency codes. Floating-point types (`float32`/`float64`/`DOUBLE PRECISION`) are prohibited across the entire pipeline.
-3. **Strict Idempotency & Out-of-Order Resilience:** Duplicate webhook deliveries return clean idempotent acknowledgments (`200 OK`) without duplicating ledger entries or downstream fan-out. Financial records are split into strictly append-only **`ledger_entries`** (every state transition and money movement) and a materialized **`transactions`** projection updated under row-level locks with monotonic state-rank guards so late/out-of-order webhooks never regress terminal states (`settled`, `reversed`) and partial refunds/disputes accumulate accurately.
-4. **Multi-Tenant Defense in Depth (PostgreSQL RLS + Role Separation):** Every tenant-scoped table carries `tenant_id` and `environment` (`sandbox` | `live`), protected by Postgres Row-Level Security with `FORCE ROW LEVEL SECURITY` and strict DB role separation (`baas_migrator` table owner vs. `baas_app` with `NOBYPASSRLS`). Pre-auth lookups (`source_id`, `api_key_hash`) use narrow `SECURITY DEFINER` Postgres functions rather than bypassing RLS, and policies safely guard pooled sessions via `NULLIF(current_setting('app.tenant_id', true), '')::uuid` with PgBouncer/transaction-pooler simple-protocol support.
-5. **DNS-Rebinding-Proof Signed Outbound Routing:** Outbound fan-out workers enforce SSRF protection inside Go's `net.Dialer.Control` hook—validating the actual connected IP after DNS resolution against loopback, RFC1918, IPv4-mapped IPv6, link-local, CGNAT (`100.64.0.0/10`), and cloud-metadata CIDRs while preserving TLS SNI and disabling HTTP redirects (`http.ErrUseLastResponse`). Every outbound delivery is signed with `X-Baas-Signature`, `X-Baas-Timestamp`, `X-Baas-Delivery-Id`, and `X-Baas-Idempotency-Key`.
+3. **Strict Idempotency & Out-of-Order Resilience:** Duplicate webhook deliveries return clean idempotent acknowledgments (`200 OK`) without duplicating ledger entries or downstream fan-out. Normalization enforces `UNIQUE (tenant_id, raw_event_id)` on `canonical_events` and performs `canonical_events` + `ledger_entries` + `transactions` projection + fan-out `river.InsertManyTx` atomically in one transaction (safe under River's at-least-once delivery). Financial records split into strictly append-only **`ledger_entries`** and a materialized **`transactions`** projection updated under `SELECT ... FOR UPDATE` with monotonic state-rank guards so late/out-of-order webhooks never regress terminal states (`settled`, `reversed`) and partial refunds/disputes accumulate accurately.
+4. **Multi-Tenant Defense in Depth (PostgreSQL RLS + Role Separation):** Every tenant-scoped table carries `tenant_id` and `environment` (`sandbox` | `live`), protected by `FORCE ROW LEVEL SECURITY` enforcing both `app.tenant_id` and `app.environment` via `SELECT set_config(..., $1, true)` inside explicit transactions (and `NULLIF(current_setting(..., true), '')` guards for PgBouncer safety). Strict DB role separation isolates `baas_migrator` (table owner) from `baas_app` (`NOBYPASSRLS`), pre-auth lookups (`source_id`, `api_key_hash`) use narrow `SECURITY DEFINER` functions, River tables live in an isolated `river` schema, and outbound delivery workers use a two-transaction sandwich (never holding a DB connection across an HTTP call).
+5. **DNS-Rebinding-Proof Signed Outbound Routing:** Outbound fan-out workers enforce SSRF protection inside Go's `net.Dialer.Control` hook—unwrapping IPv4-mapped IPv6 via `addr.Unmap()` and blocking loopback, RFC1918, `IsUnspecified()` (`0.0.0.0`/`::`), link-local, multicast, CGNAT (`100.64.0.0/10`), NAT64 (`64:ff9b::/96`), and cloud-metadata CIDRs after DNS resolution, with `Transport.Proxy = nil`, `io.LimitReader` response caps, preserved TLS SNI, and disabled HTTP redirects (`http.ErrUseLastResponse`). Every outbound delivery is signed with `X-Baas-Signature`, `X-Baas-Timestamp`, `X-Baas-Delivery-Id`, and `X-Baas-Idempotency-Key`.
 
 ---
 
 ## 5. System Architecture & Canonical Data Model
 
-High-write append-only tables (`raw_events`, `delivery_attempts`) use time-ordered **UUIDv7** primary keys and partition-ready `(created_at, id)` keys to prevent B-tree index bloat and support clean Postgres time-partitioning at scale.
+High-write append-only tables (`raw_events`, `delivery_attempts`) use time-ordered **UUIDv7** identifiers and partition-ready `(created_at, id)` primary keys. Because PostgreSQL requires every unique constraint on a range-partitioned table to include the partition key, global webhook deduplication lives in a narrow, unpartitioned **`raw_event_dedup`** table—giving both strict cross-window idempotency and painless time-partitioning of `raw_events`.
 
 ```mermaid
 erDiagram
     TENANTS ||--o{ API_KEYS : has
     TENANTS ||--o{ SOURCES : configures
     TENANTS ||--o{ ROUTES : configures
+    SOURCES ||--o{ RAW_EVENT_DEDUP : deduplicates
     SOURCES ||--o{ RAW_EVENTS : receives
     RAW_EVENTS ||--o| CANONICAL_EVENTS : normalizes_to
     CANONICAL_EVENTS ||--o{ LEDGER_ENTRIES : appends
@@ -70,14 +71,15 @@ erDiagram
 | :--- | :--- | :--- |
 | `tenants` | Logical isolation boundary for multi-tenancy | Scoped across `sandbox` and `live` environments |
 | `api_keys` | Programmatic auth credentials | Stored as salted hashes (`baas_live_...` / `baas_test_...`) with explicit scopes (`admin`, `read`, `ingest`, `replay`); verified lookups cached briefly in memory |
-| `sources` | Inbound provider webhook configurations | Envelope-encrypted primary & secondary signing secrets (AES-256-GCM) for zero-downtime key rotation; cached in memory with TTL/invalidation on ingest hot path |
-| `raw_events` | Immutable archive of verified inbound webhooks | Append-only (`INSERT`-only grants + trigger); UUIDv7 + partition-ready `(created_at, id)`; unique `(tenant_id, source_id, external_event_id)` |
-| `canonical_events` | Vendor-neutral normalized financial events | Append-only; standardized `event_type` (e.g., `payment.succeeded`, `payout.settled`, `transfer.created`), `provider`, `occurred_at` |
+| `sources` | Inbound provider webhook configurations | AES-256-GCM encrypted primary & secondary signing secrets (`key_version`) for zero-downtime key rotation; cached in memory with TTL + rate-limited refresh on HMAC mismatch |
+| `raw_event_dedup` | Narrow, unpartitioned global idempotency index | `PK (tenant_id, source_id, external_event_id)` → `(raw_event_id, received_at)`; no JSONB payload; safely prunable beyond provider retry windows |
+| `raw_events` | Immutable archive of verified inbound webhooks | Append-only (`INSERT`-only grants + trigger); UUIDv7 + partition-ready `PK (created_at, id)` |
+| `canonical_events` | Vendor-neutral normalized financial events | Append-only; `UNIQUE (tenant_id, raw_event_id)` for at-least-once worker safety; standardized `event_type`, `provider`, `occurred_at` |
 | `ledger_entries` | Immutable financial movement & state-transition log | Strictly `INSERT`-only; records every `authorization`, `capture`, `settlement`, `refund`, `dispute`, `fee`, `payout`, or `transfer` with `amount_minor` (`BIGINT`) and ISO-4217 `currency` (`CHAR(3)`) |
 | `transactions` | Materialized current-state projection per `external_object_id` | One row per `(tenant_id, environment, source_id, external_object_id)`; updated atomically under `SELECT ... FOR UPDATE` with monotonic state-rank guard plus `refunded_amount_minor` and `disputed_amount_minor` |
 | `routes` | Downstream webhook fan-out destinations | Target URL, filter predicate, payload format (`canonical` \| `raw` \| `both`), rate limit, retry & circuit-breaker policy |
-| `delivery_attempts` | Full delivery trace per `(canonical_event, route)` | UUIDv7 + partition-ready `(created_at, id)`; attempt number, HTTP status, latency, redacted response snippet |
-| `dead_letter_events` | Exhausted or circuit-broken deliveries | Resolution status (`open`, `replayed`, `ignored`), replay count, replay audit trail |
+| `delivery_attempts` | Full delivery trace per `(canonical_event, route)` | UUIDv7 + partition-ready `PK (created_at, id)`; attempt number, HTTP status, latency, size-capped redacted response snippet |
+| `dead_letter_events` | Exhausted or circuit-broken deliveries | Escalated atomically inside `Worker.Work` Tx 2 (independent of River job retention); resolution status (`open`, `replayed`, `ignored`), replay count, audit trail |
 
 ---
 
