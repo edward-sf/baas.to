@@ -1,0 +1,55 @@
+name: PR Conventions
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-conventions:
+    name: PR Conventions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR title (Conventional Commits)
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          title = os.environ["PR_TITLE"].strip()
+          pattern = re.compile(
+              r"^(feat|fix|docs|chore|refactor|test|ci|perf|security|build|revert)"
+              r"(\([a-z0-9._-]+\))?!?: .+"
+          )
+          if not pattern.match(title):
+              print(f"::error::PR title does not follow Conventional Commits: '{title}'")
+              print("Expected format: <type>(<optional-scope>): <summary>")
+              print("Allowed types: feat, fix, docs, chore, refactor, test, ci, perf, security, build, revert")
+              sys.exit(1)
+          print(f"PR title valid: {title}")
+          PY
+
+      - name: Validate head branch naming convention
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          branch = os.environ["HEAD_REF"].strip()
+          allowed = re.compile(
+              r"^("
+              r"(feat|fix|docs|chore|refactor|test|ci|perf|security|release)/[a-z0-9][a-z0-9._-]*"
+              r"|(dependabot|renovate)/.+"
+              r")$"
+          )
+          if not allowed.match(branch):
+              print(f"::error::Branch name does not match convention: '{branch}'")
+              print("Expected format: <type>/<issue-number>-<short-kebab-summary> or <type>/<short-kebab-summary>")
+              print("Allowed prefixes: feat/, fix/, docs/, chore/, refactor/, test/, ci/, perf/, security/, release/")
+              sys.exit(1)
+          print(f"Branch name valid: {branch}")
+          PY
