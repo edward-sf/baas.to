@@ -16,12 +16,12 @@ Closes #
 
 ## Testing & Verification
 <!-- Describe how you tested these changes (unit tests, integration tests, manual verification). -->
-- [ ] Added/updated automated tests
+- [ ] Added/updated automated tests (`go test -race ./...`)
 - [ ] Verified locally
 
 ## Financial & Security Invariants (Check all that apply)
-- [ ] No floating-point arithmetic used for monetary values (`amount_minor` integers + ISO-4217 currency)
-- [ ] Tenant isolation / Postgres RLS preserved (if touching DB/queries)
-- [ ] Timing-safe signature checks & SSRF protections preserved (if touching ingestion/routing)
-- [ ] No secrets or unscrubbed PII logged
+- [ ] No floating-point arithmetic used for monetary values (`int64` / `BIGINT` minor units + ISO-4217 currency)
+- [ ] Tenant isolation / Postgres `FORCE ROW LEVEL SECURITY` preserved under `baas_app` (`NOBYPASSRLS`)
+- [ ] Constant-time signature checks & `net.Dialer.Control` SSRF protections preserved (if touching ingestion/routing)
+- [ ] No secrets, real account IDs, or unscrubbed PII in fixtures or logs
 - [ ] N/A (docs/chore only)

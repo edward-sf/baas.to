@@ -11,7 +11,7 @@ The `main` branch is protected by an active GitHub Repository Ruleset (**Protect
 - **Pull Requests required:** Direct pushes to `main` are blocked; every change lands via a PR.
 - **Linear history enforced:** Merge commits are disabled; **Squash & Merge** is the default (using the PR title as the commit subject), with Rebase & Merge available when multi-commit history is intentional.
 - **Force pushes & deletions blocked:** `main` cannot be force-pushed or deleted.
-- **Required status checks:** All required CI checks (starting with `PR Conventions`, and expanding to Python lint/typecheck/tests in `v0.1.0`) must pass on an up-to-date branch before merging.
+- **Required status checks:** All required CI checks (starting with `PR Conventions`, and expanding to `golangci-lint`, `go test -race`, and `gitleaks` in `v0.1.0`) must pass on an up-to-date branch before merging.
 - **Conversation resolution:** All PR review threads must be resolved prior to merge.
 - **Auto-delete head branches:** Merged PR branches are deleted automatically on GitHub.
 
@@ -35,14 +35,14 @@ For small maintenance or documentation tasks without a dedicated issue, `<issue-
 
 | Prefix | Purpose | Example |
 | :--- | :--- | :--- |
-| `feat/` | New user-facing feature or capability | `feat/12-stripe-treasury-adapter` |
+| `feat/` | New user-facing feature or capability | `feat/8-stripe-treasury-adapter` |
 | `fix/` | Bug fix | `fix/34-idempotency-race-condition` |
 | `docs/` | Documentation-only changes | `docs/product-roadmap-and-devops` |
-| `chore/` | Tooling, dependencies, repo hygiene | `chore/bump-pydantic-v2` |
+| `chore/` | Tooling, dependencies, repo hygiene | `chore/bump-pgx-v5` |
 | `refactor/` | Code restructuring without behavior change | `refactor/extract-hmac-verifier` |
 | `test/` | Adding or improving tests / fixtures | `test/stripe-out-of-order-fixtures` |
 | `ci/` | GitHub Actions and automation workflows | `ci/add-k6-benchmark-job` |
-| `perf/` | Performance and throughput improvements | `perf/pool-httpx-connections` |
+| `perf/` | Performance and throughput improvements | `perf/cache-source-secrets` |
 | `security/` | Security fixes, encryption, RLS, SSRF hardening | `security/block-dns-rebinding` |
 | `release/` | Release preparation branches | `release/v0.1.0` |
 
@@ -62,7 +62,7 @@ PR titles and squash commit messages must follow [Conventional Commits](https://
 - `feat(ingest): add dual-secret Stripe signature verification`
 - `fix(ledger): prevent settled transactions from regressing on out-of-order events`
 - `docs: add product specification and v1.0.0 roadmap`
-- `security(router): block private CIDR ranges after DNS resolution`
+- `security(router): enforce CIDR denylist inside net.Dialer.Control`
 - `ci: enforce Conventional Commit PR titles and branch names`
 
 Allowed types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `perf`, `security`, `build`, `revert`.
@@ -89,12 +89,12 @@ Before requesting review or merging a PR, verify:
 1. Branch name and PR title pass the `PR Conventions` check.
 2. PR links the relevant issue (`Closes #N` or `Refs #N`).
 3. **Financial & Security Invariants** (when touching application code):
-   - No floating-point types used for money (`amount_minor` integers + ISO-4217 `currency` only).
-   - Database tables include `tenant_id` and Postgres RLS policies.
-   - All cryptographic comparisons use constant-time equality (`hmac.compare_digest`).
-   - Outbound HTTP requests enforce SSRF protection.
-   - No raw secrets or unscrubbed PII emitted in logs.
-4. Tests cover both happy paths and failure/edge cases (duplicates, out-of-order events, retries).
+   - No floating-point types used for money (`int64` / `BIGINT` minor units + ISO-4217 `currency` only).
+   - Tenant-scoped tables include `tenant_id`, `environment`, and `FORCE ROW LEVEL SECURITY` tested under the `baas_app` (`NOBYPASSRLS`) role.
+   - All cryptographic comparisons use constant-time equality (`crypto/subtle.ConstantTimeCompare`).
+   - Outbound HTTP clients use the `net.Dialer.Control` SSRF guard and disable redirects.
+   - No raw secrets, real account IDs, or unscrubbed PII in fixtures or logs.
+4. Tests cover both happy paths and failure/edge cases (duplicates, out-of-order events, retries) and pass `go test -race ./...`.
 
 ---
 
@@ -104,4 +104,4 @@ Before requesting review or merging a PR, verify:
 
 - `v0.1.0` – `v0.5.0`: Vertical pre-GA milestones leading to feature completion.
 - `v1.0.0-rc.1`: Feature-complete release candidate for load testing and security audit sign-off.
-- `v1.0.0`: General Availability release with backwards-compatibility guarantees for the ingestion API, canonical schema, and `ProviderAdapter` protocol.
+- `v1.0.0`: General Availability release with backwards-compatibility guarantees for the ingestion API, canonical schema, and Go `ProviderAdapter` interface.

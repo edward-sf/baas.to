@@ -14,12 +14,12 @@ body:
     attributes:
       label: Affected Area
       options:
-        - Ingestion (FastAPI / Signature Verification)
+        - Ingestion (HTTP API / Signature Verification / River Enqueue)
         - Provider Adapters & Canonical Normalization
         - Postgres Schema / Ledger / RLS
-        - Fan-Out Routing / Circuit Breaker / DLQ
+        - Fan-Out Routing / SSRF Guard / Circuit Breaker / DLQ
         - Developer CLI (baas)
-        - Web Dashboard
+        - Embedded Web Dashboard
         - Deployment / DevOps
     validations:
       required: true
@@ -43,4 +43,4 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Version/commit SHA, Python version, Postgres/Supabase setup, Redis version.
+      description: Version/commit SHA, Go version, Postgres/Supabase setup, optional Redis version.

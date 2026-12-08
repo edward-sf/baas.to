@@ -2,7 +2,7 @@
 
 **The Open-Source Financial Webhook Hub.**
 
-*BaaS to your stack: zero-drop webhook ingestion, canonical transaction normalization, immutable Postgres ledger recording, and reliable fan-out routing for embedded finance.*
+*BaaS to your stack: zero-drop webhook ingestion, canonical transaction normalization, immutable Postgres ledger recording, and reliable fan-out routing for embedded finance—shipped as a single Go binary.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -12,12 +12,12 @@
 
 Teams building on payment gateways and Banking-as-a-Service (BaaS) platforms keep rebuilding the same fragile, high-stakes webhook plumbing:
 
-- **Traffic spikes drop money events** — card-swipe bursts, settlement batches, and provider retry storms overwhelm app APIs.
+- **Traffic spikes drop money events** — card-swipe bursts, settlement batches, and provider retry storms overwhelm application APIs.
 - **Generic webhook proxies don't speak finance** — they forward opaque JSON blobs without idempotent transaction state transitions, exact integer minor-unit currency handling, or out-of-order reconciliation.
 - **Provider schemas fragment downstream code** — even within Stripe (Payments vs. Connect vs. Treasury), payload shapes diverge, and adding a second BaaS provider forces every internal service to learn a new dialect.
 - **Incident recovery is risky** — replaying failed events safely without double-crediting accounts requires an immutable raw + canonical audit log and a structured Dead-Letter Queue (DLQ).
 
-`baas.to` solves this as a dedicated, MIT-licensed, multi-tenant **Financial Webhook Control Plane** you can self-host today—or run as a hosted service at `baas.to`.
+`baas.to` solves this as a dedicated, MIT-licensed, multi-tenant **Financial Webhook Control Plane** you can self-host with Postgres alone—or run as a hosted service at `baas.to`.
 
 ---
 
@@ -30,22 +30,32 @@ flowchart LR
         Custom["Custom HMAC / BaaS Providers"]
     end
 
-    subgraph Edge["Ingestion Layer (FastAPI)"]
-        Ingest["POST /v1/ingest/{source_id}"]
-        Verify["Signature Verify & Replay Guard"]
-        Dedup["Idempotency & Raw Event Write"]
-    end
+    subgraph Binary["Single Go Binary (baas)"]
+        subgraph Edge["Ingestion API (chi + Huma)"]
+            Ingest["POST /v1/ingest/{source_id}"]
+            Verify["Signature Verify & Replay Guard"]
+            Tx["Atomic Tx: raw_events + River Job"]
+        end
 
-    subgraph Queue["Async Processing (Redis + Celery)"]
-        NormQ["Normalization Workers"]
-        RouteQ["Fan-Out Delivery Workers"]
-        DLQ["Dead-Letter Queue & Replay"]
+        subgraph Workers["River Async Workers (Go + pgx/v5)"]
+            NormW["Normalization Workers"]
+            RouteW["SSRF-Safe Fan-Out Workers"]
+            DLQ["Dead-Letter Queue & Replay"]
+        end
+
+        UI["Embedded Vite + React SPA (//go:embed)"]
+        CLI["CLI (serve / worker / migrate / simulate)"]
     end
 
     subgraph Store["Supabase Postgres (RLS Multi-Tenant)"]
-        RawDB[("raw_events (append-only)")]
-        CanonDB[("canonical_events & ledger_transactions")]
-        DelivDB[("routes & delivery_attempts")]
+        RawDB[("raw_events (append-only, UUIDv7)")]
+        RiverQ[("river_job (transactional outbox)")]
+        CanonDB[("canonical_events + ledger_entries + transactions")]
+        DelivDB[("routes + delivery_attempts + dlq")]
+    end
+
+    subgraph Optional["Optional (Multi-Node Scale)"]
+        Redis["Redis (Distributed Rate Limits & Circuit Breakers)"]
     end
 
     subgraph Consumers["Downstream Services"]
@@ -55,43 +65,49 @@ flowchart LR
 
     Stripe --> Ingest
     Custom --> Ingest
-    Ingest --> Verify --> Dedup
-    Dedup --> RawDB
-    Dedup --> NormQ
-    NormQ --> CanonDB
-    NormQ --> RouteQ
-    RouteQ --> DelivDB
-    RouteQ --> App
-    RouteQ --> Risk
-    RouteQ -.->|"Max retries / Circuit open"| DLQ
-    DLQ -.->|"Manual or Bulk Replay"| RouteQ
+    Ingest --> Verify --> Tx
+    Tx --> RawDB
+    Tx --> RiverQ
+    RiverQ --> NormW
+    NormW --> CanonDB
+    NormW --> RiverQ
+    RiverQ --> RouteW
+    RouteW --> DelivDB
+    RouteW -.-> Redis
+    RouteW --> App
+    RouteW --> Risk
+    RouteW -.->|"Max retries / Circuit open"| DLQ
+    DLQ -.->|"Manual or Bulk Replay"| RiverQ
+    UI --> Store
+    CLI --> Store
 ```
 
 ---
 
 ## Core Capabilities (`v1.0.0` Scope)
 
-- **Zero-Drop Edge Ingestion:** FastAPI ingestion with timing-safe cryptographic verification, dual-secret rotation, atomic deduplication, and durable `raw_events` persistence before async dispatch.
-- **Pluggable Provider Adapters:** Out-of-the-box **Stripe** (Payments, Connect, Treasury) and **Generic Custom HMAC** (declarative JSONPath mapping) adapters, plus a clean Python `ProviderAdapter` protocol for extending to Unit, Increase, Column, Adyen, or Plaid.
-- **Canonical Financial Model & Immutable Ledger:** Exact integer minor-unit arithmetic (`BIGINT` + ISO-4217 `CHAR(3)`), append-only raw/canonical audit tables, out-of-order state guards, and Supabase Postgres Row-Level Security (RLS).
-- **Resilient Fan-Out Routing & DLQ:** Declarative event filters, SSRF-safe signed outbound deliveries (`X-Baas-Signature`), Redis per-route rate limits, exponential backoff with jitter, circuit breakers, and selective/bulk DLQ replay with dry-run previews.
-- **Developer CLI & Lightweight Dashboard:** `baas` CLI (`simulate`, `routes apply`, `dlq replay`, `events tail`) plus an optional web UI for event inspection, raw-vs-canonical diffs, and DLQ operations.
+- **Zero-Drop Transactional Ingestion:** Go HTTP ingestion (`chi` + `Huma` OpenAPI 3.1) with constant-time cryptographic verification, dual-secret rotation, and atomic `raw_events` + **River** job insertion in a single Postgres transaction—eliminating dual-write crash windows.
+- **Pluggable Provider Adapters:** Out-of-the-box **Stripe** (Payments, Connect, Treasury) and **Generic Custom HMAC** (declarative JSONPath mapping) adapters behind a clean Go `ProviderAdapter` interface.
+- **Canonical Financial Model & Immutable Ledger:** Exact integer minor-unit arithmetic (`BIGINT` + ISO-4217 `CHAR(3)`), split append-only **`ledger_entries`** + projected **`transactions`** state table, UUIDv7 + partition-ready keys, and Supabase Postgres Row-Level Security (RLS) with strict role separation.
+- **Resilient Fan-Out Routing & DLQ:** Declarative event filters, `net.Dialer.Control` DNS-rebinding-proof SSRF protection, signed outbound deliveries (`X-Baas-Signature`), per-route rate limits (in-memory or optional Redis), exponential backoff with jitter, circuit breakers, and selective/bulk DLQ replay with dry-run previews.
+- **Single-Binary CLI & Embedded Dashboard:** One `baas` binary runs `baas serve`, `baas worker`, `baas migrate`, `baas simulate`, `baas routes apply`, and `baas dlq replay`, plus an embedded Vite + React + TypeScript observability UI (`//go:embed`) with zero Node.js runtime in production.
 
 ---
 
 ## Tech Stack
 
-- **API & Workers:** Python 3.12+, FastAPI, Celery, Redis, Pydantic v2, `httpx`, `structlog`
-- **Database:** Supabase Postgres (SQLAlchemy 2.0 async, Alembic, Row-Level Security, PgBouncer/Supavisor-compatible)
-- **CLI:** Typer + Rich
-- **Lightweight Dashboard:** Next.js / React + Tailwind CSS (optional, API-driven)
+- **Core Engine & CLI:** Go 1.24+, `chi`, `Huma` (OpenAPI 3.1), `pgx/v5`, `sqlc`, `goose`, `cobra`, `log/slog`, OpenTelemetry
+- **Transactional Queue & Workers:** **River** (`riverqueue/river`, Postgres `SKIP LOCKED`) + optional Redis for multi-node distributed rate limits & circuit breakers
+- **Database:** Supabase Postgres (role-separated RLS, Supavisor/PgBouncer-compatible, UUIDv7 + partition-ready event tables)
+- **Lightweight Dashboard:** Vite + React + TypeScript + Tailwind CSS (OpenAPI-typed client, embedded via `//go:embed`)
 
 ---
 
 ## Documentation
 
 - [**Product Specification (`docs/PRODUCT.md`)**](docs/PRODUCT.md) — Product vision, open-core strategy, financial guarantees, canonical data model, and explicit non-goals.
-- [**Roadmap to `v1.0.0` (`docs/ROADMAP.md`)**](docs/ROADMAP.md) — Milestone breakdown (`v0.1.0` → `v1.0.0`) mapped to GitHub Issues and Sub-Issues.
+- [**Roadmap to `v1.0.0` (`docs/ROADMAP.md`)**](docs/ROADMAP.md) — Six vertical phases (`v0.1.0` → `v1.0.0`) mapped to GitHub Issues and Sub-Issues.
+- [**ADR-0001: Go, `pgx/v5`, River & Embedded SPA (`docs/adr/0001-go-pgx-river-stack.md`)**](docs/adr/0001-go-pgx-river-stack.md) — Rationale behind our stack choices and peer analysis (Svix, Convoy, Formance, Blnk, Lago).
 - [**Contributing & DevOps Conventions (`CONTRIBUTING.md`)**](CONTRIBUTING.md) — Branch naming, Conventional Commits, PR workflow, and branch protection rules.
 - [**Security Policy (`SECURITY.md`)**](SECURITY.md) — Responsible disclosure and financial webhook security model.
 
