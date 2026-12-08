@@ -78,6 +78,26 @@ func TestReadyzReturns503OnDependencyError(t *testing.T) {
 	}
 }
 
+func TestReadyzFailsClosedWhenNil(t *testing.T) {
+	t.Parallel()
+
+	var logBuf bytes.Buffer
+	logger, err := logging.New(&logBuf, "info", "json")
+	if err != nil {
+		t.Fatalf("logging.New() error = %v", err)
+	}
+
+	srv := New(Options{Logger: logger})
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /readyz with nil readiness status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+}
+
 func TestRequestLoggerDoesNotLeakAuthHeaders(t *testing.T) {
 	t.Parallel()
 

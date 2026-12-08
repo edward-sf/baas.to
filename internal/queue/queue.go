@@ -2,10 +2,12 @@
 package queue
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,12 +21,44 @@ const DefaultSchema = "river"
 // DefaultQueueMaxWorkers is the baseline concurrency for the default worker queue.
 const DefaultQueueMaxWorkers = 25
 
+// NoopJobKind is the stable persisted River job kind for system health/noop jobs.
+// Never rename persisted JobArgs.Kind() values once deployed.
+const NoopJobKind = "system.noop"
+
+// NoopJobArgs is a minimal system job registered by default so baas worker can
+// boot cleanly prior to domain workers being wired in subsequent milestones.
+type NoopJobArgs struct{}
+
+// Kind implements river.JobArgs.
+func (NoopJobArgs) Kind() string {
+	return NoopJobKind
+}
+
+// NoopWorker executes NoopJobArgs jobs as a clean no-op.
+type NoopWorker struct {
+	river.WorkerDefaults[NoopJobArgs]
+}
+
+// Work completes a NoopJobArgs job without side effects.
+func (NoopWorker) Work(_ context.Context, _ *river.Job[NoopJobArgs]) error {
+	return nil
+}
+
+// NewDefaultWorkers builds a River Workers bundle pre-populated with baseline
+// system workers so River clients always satisfy non-empty bundle validation.
+func NewDefaultWorkers() *river.Workers {
+	workers := river.NewWorkers()
+	river.AddWorker(workers, NoopWorker{})
+	return workers
+}
+
 // Config controls River client creation for insert-only API nodes and worker nodes.
 type Config struct {
-	Schema   string
-	Logger   *slog.Logger
-	PollOnly bool
-	Queues   map[string]river.QueueConfig
+	Schema          string
+	Logger          *slog.Logger
+	PollOnly        bool
+	SoftStopTimeout time.Duration
+	Queues          map[string]river.QueueConfig
 }
 
 // NewInsertOnlyConfig builds a River config for baas serve (Queues: nil),
@@ -48,11 +82,12 @@ func NewWorkerConfig(workers *river.Workers, cfg Config) *river.Config {
 	}
 
 	return &river.Config{
-		Logger:   cfg.Logger,
-		Schema:   normalizeSchema(cfg.Schema),
-		PollOnly: cfg.PollOnly,
-		Queues:   queues,
-		Workers:  workers,
+		Logger:          cfg.Logger,
+		Schema:          normalizeSchema(cfg.Schema),
+		PollOnly:        cfg.PollOnly,
+		SoftStopTimeout: cfg.SoftStopTimeout,
+		Queues:          queues,
+		Workers:         workers,
 	}
 }
 

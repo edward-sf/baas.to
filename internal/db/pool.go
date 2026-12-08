@@ -5,16 +5,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/edward-sf/baas.to/internal/config"
 )
 
 // PoolConfig configures a PostgreSQL pgxpool connection pool.
 type PoolConfig struct {
-	DatabaseURL       string
+	DatabaseURL       config.Secret
 	SimpleProtocol    bool
 	MaxConns          int32
 	MinConns          int32
@@ -27,13 +28,23 @@ type PoolConfig struct {
 // When SimpleProtocol is true, it enables pgx.QueryExecModeSimpleProtocol for
 // compatibility with PgBouncer and other transaction poolers.
 func ParsePoolConfig(cfg PoolConfig) (*pgxpool.Config, error) {
-	if strings.TrimSpace(cfg.DatabaseURL) == "" {
+	if cfg.DatabaseURL.IsEmpty() {
 		return nil, errors.New("database URL must not be empty")
 	}
+	if cfg.MaxConns < 0 {
+		return nil, errors.New("max conns must not be negative")
+	}
+	if cfg.MinConns < 0 {
+		return nil, errors.New("min conns must not be negative")
+	}
+	if cfg.MaxConns > 0 && cfg.MinConns > cfg.MaxConns {
+		return nil, errors.New("min conns must not exceed max conns")
+	}
 
-	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL.Value())
 	if err != nil {
-		return nil, fmt.Errorf("parse postgres config: %w", err)
+		// Never wrap raw pgconn/url parse errors that may embed unredacted credentials.
+		return nil, errors.New("parse postgres config: invalid database connection string")
 	}
 
 	if cfg.SimpleProtocol {
@@ -42,7 +53,7 @@ func ParsePoolConfig(cfg PoolConfig) (*pgxpool.Config, error) {
 	if cfg.MaxConns > 0 {
 		poolCfg.MaxConns = cfg.MaxConns
 	}
-	if cfg.MinConns >= 0 {
+	if cfg.MinConns > 0 {
 		poolCfg.MinConns = cfg.MinConns
 	}
 	if cfg.MaxConnLifetime > 0 {

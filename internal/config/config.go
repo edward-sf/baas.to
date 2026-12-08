@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const redactedValue = "[REDACTED]"
+
+var postgresIdentifierPattern = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
 // Secret wraps a sensitive string value so it is never leaked via slog, fmt,
 // text, or JSON marshaling.
@@ -209,8 +212,8 @@ func (c Config) Validate() error {
 	if c.DBMinConns < 0 || c.DBMinConns > c.DBMaxConns {
 		return errors.New("BAAS_DB_MIN_CONNS must be between 0 and BAAS_DB_MAX_CONNS")
 	}
-	if strings.TrimSpace(c.RiverSchema) == "" {
-		return errors.New("BAAS_RIVER_SCHEMA must not be empty")
+	if !postgresIdentifierPattern.MatchString(c.RiverSchema) {
+		return fmt.Errorf("invalid BAAS_RIVER_SCHEMA %q: must match ^[a-z_][a-z0-9_]*$", c.RiverSchema)
 	}
 	return nil
 }

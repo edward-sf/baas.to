@@ -12,10 +12,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'baas_app') THEN
     CREATE ROLE baas_app LOGIN PASSWORD 'baas_app_dev' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
   END IF;
+
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO baas_migrator, baas_app', current_database());
 END
 $$;
-
-GRANT CONNECT ON DATABASE baas TO baas_migrator, baas_app;
 
 -- Allow baas_migrator to manage objects in public and the dedicated river schema.
 GRANT USAGE, CREATE ON SCHEMA public TO baas_migrator;
@@ -24,8 +24,10 @@ GRANT USAGE ON SCHEMA public TO baas_app;
 CREATE SCHEMA IF NOT EXISTS river AUTHORIZATION baas_migrator;
 GRANT USAGE ON SCHEMA river TO baas_app;
 
--- Ensure River tables/sequences created by baas_migrator in the river schema are accessible to baas_app.
+-- Ensure River tables, sequences, and functions created by baas_migrator in the river schema are accessible to baas_app.
 ALTER DEFAULT PRIVILEGES FOR ROLE baas_migrator IN SCHEMA river
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO baas_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE baas_migrator IN SCHEMA river
   GRANT USAGE, SELECT ON SEQUENCES TO baas_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE baas_migrator IN SCHEMA river
+  GRANT EXECUTE ON FUNCTIONS TO baas_app;

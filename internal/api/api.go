@@ -114,11 +114,13 @@ func (s *Server) registerSystemRoutes(readiness ReadinessChecker) {
 		Description: "Verifies connectivity to required dependencies before accepting traffic.",
 		Tags:        []string{"system"},
 	}, func(ctx context.Context, _ *struct{}) (*ReadyOutput, error) {
-		if readiness != nil {
-			if err := readiness.Ready(ctx); err != nil {
-				logging.FromContext(ctx).Warn("readiness check failed", slog.String("error", err.Error()))
-				return nil, huma.Error503ServiceUnavailable("service dependencies are not ready")
-			}
+		if readiness == nil {
+			logging.FromContext(ctx).Warn("readiness check failed: dependencies not configured")
+			return nil, huma.Error503ServiceUnavailable("service dependencies are not configured")
+		}
+		if err := readiness.Ready(ctx); err != nil {
+			logging.FromContext(ctx).Warn("readiness check failed", slog.String("error", err.Error()))
+			return nil, huma.Error503ServiceUnavailable("service dependencies are not ready")
 		}
 
 		out := &ReadyOutput{}

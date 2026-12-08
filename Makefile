@@ -10,7 +10,7 @@ LDFLAGS := -s -w \
 
 OPENAPI_FILE := api/openapi.json
 
-.PHONY: help build run-serve run-worker lint fmt test test-race sqlc migrate-up migrate-down openapi openapi-check gitleaks dev-up dev-up-cache dev-down clean
+.PHONY: help build run-serve run-worker lint fmt fmt-check test test-race sqlc migrate-up migrate-down openapi openapi-check gitleaks dev-up dev-up-cache dev-down clean
 
 help: ## Show available make targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -28,8 +28,11 @@ run-worker: ## Run the River worker locally
 lint: ## Run golangci-lint across the repository
 	golangci-lint run ./...
 
-fmt: ## Format Go files with gofmt
-	gofmt -s -w .
+fmt: ## Format Go files using golangci-lint configured formatters (gofmt + goimports)
+	golangci-lint fmt ./...
+
+fmt-check: ## Check Go formatting without modifying files
+	golangci-lint fmt --diff ./...
 
 test: ## Run Go unit tests
 	go test ./...
@@ -51,9 +54,10 @@ openapi: ## Regenerate api/openapi.json from Huma route definitions
 	go run ./cmd/baas openapi --out $(OPENAPI_FILE)
 
 openapi-check: ## Verify api/openapi.json matches the current Huma OpenAPI 3.1 spec
-	@tmp="$$(mktemp)"; \
+	@set -eu; \
+	tmp="$$(mktemp)"; \
 	trap 'rm -f "$$tmp"' EXIT; \
-	go run ./cmd/baas openapi --out "$$tmp"; \
+	go run ./cmd/baas openapi --out "$$tmp" && \
 	diff -u $(OPENAPI_FILE) "$$tmp"
 
 gitleaks: ## Run gitleaks secret scan locally

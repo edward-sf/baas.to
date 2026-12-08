@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
@@ -18,6 +19,8 @@ import (
 	"github.com/edward-sf/baas.to/internal/db"
 	"github.com/edward-sf/baas.to/internal/queue"
 )
+
+const readinessPingTimeout = 3 * time.Second
 
 func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 	var addr string
@@ -30,9 +33,13 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if addr != "" {
+			if cmd.Flags().Changed("addr") {
 				cfg.HTTPAddr = addr
+				if err = cfg.Validate(); err != nil {
+					return fmt.Errorf("validate config: %w", err)
+				}
 			}
+			slog.SetDefault(logger)
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -42,7 +49,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 
 			if !cfg.DatabaseURL.IsEmpty() {
 				pool, err = db.NewPool(ctx, db.PoolConfig{
-					DatabaseURL:    cfg.DatabaseURL.Value(),
+					DatabaseURL:    cfg.DatabaseURL,
 					SimpleProtocol: cfg.DBSimpleProtocol,
 					MaxConns:       cfg.DBMaxConns,
 					MinConns:       cfg.DBMinConns,
@@ -61,7 +68,9 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 				}
 
 				readiness = api.ReadinessCheckFunc(func(checkCtx context.Context) error {
-					return pool.Ping(checkCtx)
+					pingCtx, cancel := context.WithTimeout(checkCtx, readinessPingTimeout)
+					defer cancel()
+					return pool.Ping(pingCtx)
 				})
 			}
 

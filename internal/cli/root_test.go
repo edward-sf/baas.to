@@ -80,3 +80,27 @@ func TestOpenAPICommandStdoutAndFile(t *testing.T) {
 		t.Fatal("openapi --out output differs from stdout output")
 	}
 }
+
+func TestWorkerAndMigrateMissingEnvErrors(t *testing.T) {
+	t.Setenv("BAAS_DATABASE_URL", "")
+	t.Setenv("BAAS_MIGRATOR_DATABASE_URL", "")
+
+	workerCmd := NewRootCmd()
+	workerCmd.SetArgs([]string{"worker"})
+	if err := workerCmd.Execute(); err == nil || !strings.Contains(err.Error(), "BAAS_DATABASE_URL") {
+		t.Fatalf("worker error = %v, want missing BAAS_DATABASE_URL error", err)
+	}
+
+	migrateUpCmd := NewRootCmd()
+	migrateUpCmd.SetArgs([]string{"migrate", "up"})
+	if err := migrateUpCmd.Execute(); err == nil || !strings.Contains(err.Error(), "BAAS_MIGRATOR_DATABASE_URL") {
+		t.Fatalf("migrate up error = %v, want missing BAAS_MIGRATOR_DATABASE_URL error", err)
+	}
+
+	t.Setenv("BAAS_MIGRATOR_DATABASE_URL", "postgres://baas_migrator:dev@127.0.0.1:5432/baas")
+	badDirCmd := NewRootCmd()
+	badDirCmd.SetArgs([]string{"migrate", "up", "--dir", filepath.Join(t.TempDir(), "does-not-exist")})
+	if err := badDirCmd.Execute(); err == nil || !strings.Contains(err.Error(), "migrations directory") {
+		t.Fatalf("migrate up with bad dir error = %v, want migrations directory error", err)
+	}
+}

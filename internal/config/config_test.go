@@ -40,6 +40,24 @@ func TestSecretRedaction(t *testing.T) {
 		t.Fatalf("slog output missing redaction marker: %s", logBuf.String())
 	}
 
+	// Verify logging an entire Config struct in JSON and text never leaks credentials.
+	cfg := Defaults()
+	cfg.DatabaseURL = secret
+	cfg.MigratorDatabaseURL = Secret("postgres://baas_migrator:synthetic_migrator_secret@localhost:5432/baas")
+	cfg.RedisURL = Secret("redis://:synthetic_redis_secret@localhost:6379/0")
+
+	var structJSONBuf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&structJSONBuf, nil)).Info("full config", slog.Any("config", cfg))
+	if strings.Contains(structJSONBuf.String(), "synthetic_") {
+		t.Fatalf("slog JSON struct output leaked secret: %s", structJSONBuf.String())
+	}
+
+	var structTextBuf bytes.Buffer
+	slog.New(slog.NewTextHandler(&structTextBuf, nil)).Info("full config", slog.Any("config", cfg))
+	if strings.Contains(structTextBuf.String(), "synthetic_") {
+		t.Fatalf("slog text struct output leaked secret: %s", structTextBuf.String())
+	}
+
 	encoded, err := json.Marshal(struct {
 		DatabaseURL Secret `json:"database_url"`
 		Empty       Secret `json:"empty"`
@@ -94,8 +112,8 @@ func TestLoadFromLookup(t *testing.T) {
 	if !cfg.DBSimpleProtocol || !cfg.RiverPollOnly {
 		t.Errorf("pool/poll flags = (%v, %v), want (true, true)", cfg.DBSimpleProtocol, cfg.RiverPollOnly)
 	}
-	if cfg.DBMaxConns != 30 || cfg.DBMinConns != 5 {
-		t.Errorf("DB conns = (%d, %d), want (30, 5)", cfg.DBMinConns, cfg.DBMaxConns)
+	if cfg.DBMinConns != 5 || cfg.DBMaxConns != 30 {
+		t.Errorf("DB conns (min, max) = (%d, %d), want (5, 30)", cfg.DBMinConns, cfg.DBMaxConns)
 	}
 	if cfg.RiverSchema != "river_custom" {
 		t.Errorf("RiverSchema = %q, want %q", cfg.RiverSchema, "river_custom")
@@ -120,6 +138,10 @@ func TestLoadValidationErrors(t *testing.T) {
 			env:  map[string]string{"BAAS_LOG_LEVEL": "trace"},
 		},
 		{
+			name: "warning alias rejected",
+			env:  map[string]string{"BAAS_LOG_LEVEL": "warning"},
+		},
+		{
 			name: "invalid log format",
 			env:  map[string]string{"BAAS_LOG_FORMAT": "xml"},
 		},
@@ -134,6 +156,14 @@ func TestLoadValidationErrors(t *testing.T) {
 		{
 			name: "non-positive timeout",
 			env:  map[string]string{"BAAS_HTTP_READ_TIMEOUT": "0s"},
+		},
+		{
+			name: "unsafe river schema",
+			env:  map[string]string{"BAAS_RIVER_SCHEMA": "river;DROP SCHEMA public"},
+		},
+		{
+			name: "uppercase river schema",
+			env:  map[string]string{"BAAS_RIVER_SCHEMA": "River"},
 		},
 	}
 

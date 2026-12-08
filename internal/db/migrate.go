@@ -117,9 +117,14 @@ func hasSQLMigrations(migrationsFS fs.FS) (bool, error) {
 	if migrationsFS == nil {
 		return false, nil
 	}
-	matches, err := fs.Glob(migrationsFS, "*.sql")
+	entries, err := fs.ReadDir(migrationsFS, ".")
 	if err != nil {
-		return false, fmt.Errorf("scan migrations filesystem: %w", err)
+		return false, fmt.Errorf("read migrations directory: %w", err)
 	}
-	return len(matches) > 0, nil
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
+			return true, nil
+		}
+	}
+	return false, nil
 }

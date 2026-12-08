@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -32,10 +34,15 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 			if cfg.MigratorDatabaseURL.IsEmpty() {
 				return errors.New("BAAS_MIGRATOR_DATABASE_URL is required to run migrations as baas_migrator")
 			}
+			if dirErr := validateMigrationsDir(migrationsDir); dirErr != nil {
+				return dirErr
+			}
 
-			ctx := cmd.Context()
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
 			pool, err := db.NewPool(ctx, db.PoolConfig{
-				DatabaseURL:    cfg.MigratorDatabaseURL.Value(),
+				DatabaseURL:    cfg.MigratorDatabaseURL,
 				SimpleProtocol: cfg.DBSimpleProtocol,
 				MaxConns:       4,
 				MinConns:       1,
@@ -72,10 +79,15 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 			if cfg.MigratorDatabaseURL.IsEmpty() {
 				return errors.New("BAAS_MIGRATOR_DATABASE_URL is required to roll back migrations as baas_migrator")
 			}
+			if dirErr := validateMigrationsDir(migrationsDir); dirErr != nil {
+				return dirErr
+			}
 
-			ctx := cmd.Context()
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
 			pool, err := db.NewPool(ctx, db.PoolConfig{
-				DatabaseURL:    cfg.MigratorDatabaseURL.Value(),
+				DatabaseURL:    cfg.MigratorDatabaseURL,
 				SimpleProtocol: cfg.DBSimpleProtocol,
 				MaxConns:       4,
 				MinConns:       1,
@@ -96,4 +108,15 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 
 	migrateCmd.AddCommand(upCmd, downCmd)
 	return migrateCmd
+}
+
+func validateMigrationsDir(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("migrations directory %q: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("migrations path %q is not a directory", dir)
+	}
+	return nil
 }

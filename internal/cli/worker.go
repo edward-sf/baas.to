@@ -8,14 +8,16 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
-	"github.com/riverqueue/river"
 	"github.com/spf13/cobra"
 
 	"github.com/edward-sf/baas.to/internal/buildinfo"
 	"github.com/edward-sf/baas.to/internal/db"
 	"github.com/edward-sf/baas.to/internal/queue"
 )
+
+const hardStopGraceTimeout = 5 * time.Second
 
 func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 	var pollOnly bool
@@ -34,12 +36,14 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 			if cfg.DatabaseURL.IsEmpty() {
 				return errors.New("BAAS_DATABASE_URL is required to run baas worker")
 			}
+			slog.SetDefault(logger)
 
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			parentCtx := cmd.Context()
+			sigCtx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			pool, err := db.NewPool(ctx, db.PoolConfig{
-				DatabaseURL:    cfg.DatabaseURL.Value(),
+			pool, err := db.NewPool(sigCtx, db.PoolConfig{
+				DatabaseURL:    cfg.DatabaseURL,
 				SimpleProtocol: cfg.DBSimpleProtocol,
 				MaxConns:       cfg.DBMaxConns,
 				MinConns:       cfg.DBMinConns,
@@ -49,11 +53,12 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			defer pool.Close()
 
-			workers := river.NewWorkers()
+			workers := queue.NewDefaultWorkers()
 			client, err := queue.NewWorkerClient(pool, workers, queue.Config{
-				Schema:   cfg.RiverSchema,
-				Logger:   logger,
-				PollOnly: cfg.RiverPollOnly,
+				Schema:          cfg.RiverSchema,
+				Logger:          logger,
+				PollOnly:        cfg.RiverPollOnly,
+				SoftStopTimeout: cfg.ShutdownTimeout,
 			})
 			if err != nil {
 				return fmt.Errorf("init river worker client: %w", err)
@@ -65,18 +70,25 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 				slog.Bool("poll_only", cfg.RiverPollOnly),
 			)
 
-			if err := client.Start(ctx); err != nil {
+			// Start with non-signal parentCtx so SIGINT/SIGTERM triggers graceful
+			// client.Stop() draining rather than abrupt job cancellation.
+			if err := client.Start(parentCtx); err != nil {
 				return fmt.Errorf("start river worker: %w", err)
 			}
 
-			<-ctx.Done()
+			<-sigCtx.Done()
 			logger.Info("stopping baas worker")
 
-			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), cfg.ShutdownTimeout)
 			defer cancel()
 
 			if err := client.Stop(stopCtx); err != nil {
-				return fmt.Errorf("stop river worker: %w", err)
+				hardCtx, hardCancel := context.WithTimeout(context.WithoutCancel(parentCtx), hardStopGraceTimeout)
+				defer hardCancel()
+				if hardErr := client.StopAndCancel(hardCtx); hardErr != nil {
+					return fmt.Errorf("stop river worker (%w); force stop failed: %w", err, hardErr)
+				}
+				return fmt.Errorf("graceful stop river worker timed out: %w", err)
 			}
 			return nil
 		},
