@@ -30,26 +30,27 @@ We adopt the following refined architecture for `baas.to` `v1.0.0`:
    - CLI via **`cobra`** inside the same binary (`baas serve`, `baas worker`, `baas migrate`, `baas simulate`, `baas routes apply`, `baas dlq replay`).
 2. **River (`riverqueue/river`) Transactional Postgres Queue:**
    - Normalization and delivery jobs are enqueued inside the **same `pgx.Tx`** that commits `raw_events`, giving true atomic zero-drop durability with zero dual-write and no external broker required for single-node deployments.
-   - **Redis is strictly optional**, used only for multi-node distributed per-route rate limiting and shared circuit-breaker state (with an in-memory fallback for single-node self-hosting).
-3. **Role-Separated Supabase Postgres RLS & Partition-Ready Schema:**
-   - Separate `baas_migrator` (table owner) and `baas_app` (`NOBYPASSRLS`, `FORCE ROW LEVEL SECURITY`) roles from `v0.1.0`, using narrow `SECURITY DEFINER` lookup functions for pre-tenant bootstrap (`source_id`, `api_key_hash`) and `NULLIF(current_setting('app.tenant_id', true), '')::uuid` guards for Supavisor/PgBouncer safety.
+   - **Valkey / Redis (RESP-compatible) is strictly optional**, used only for multi-node distributed per-route rate limiting and shared circuit-breaker state (with an in-memory fallback for single-node self-hosting).
+3. **Provider-Agnostic PostgreSQL 16+ with Role-Separated RLS & Partition-Ready Schema:**
+   - Target standard PostgreSQL 16+ with zero vendor lock-in (compatible with self-hosted Postgres, Neon, PlanetScale Postgres, RDS, Cloud SQL, or Supabase—no Supabase-specific extensions, PostgREST, or Auth required).
+   - Separate `baas_migrator` (table owner) and `baas_app` (`NOBYPASSRLS`, `FORCE ROW LEVEL SECURITY`) roles from `v0.1.0`, using narrow `SECURITY DEFINER` lookup functions for pre-tenant bootstrap (`source_id`, `api_key_hash`) and `NULLIF(current_setting('app.tenant_id', true), '')::uuid` guards for PgBouncer/transaction-pooler safety.
    - Split financial storage into append-only **`ledger_entries`** + materialized **`transactions`** state projection.
    - Use **UUIDv7** and partition-ready `(created_at, id)` keys on high-write tables (`raw_events`, `delivery_attempts`).
 4. **Socket-Level SSRF Defense:**
    - Enforce outbound IP allow/deny rules inside Go's **`net.Dialer.Control`** after DNS resolution (blocking loopback, RFC1918, IPv4-mapped IPv6, link-local, CGNAT `100.64.0.0/10`, and cloud metadata `169.254.169.254`) while preserving TLS SNI and disabling redirects (`http.ErrUseLastResponse`).
 5. **Embedded Vite + React + TypeScript + Tailwind SPA:**
-   - Built to static assets with an OpenAPI-generated client and embedded into the `baas` binary via `//go:embed`—zero Node.js runtime in production.
+   - Built to static assets with an OpenAPI-generated client and embedded into the `baas` binary via `//go:embed`—zero Node.js runtime in production. Dashboard authentication stays provider-agnostic (admin API key + generic OIDC / trusted reverse-proxy headers such as Cloudflare Access).
 
 ---
 
 ## Consequences
 
 ### Positive
-- **Zero dual-write & minimal ops footprint:** Self-hosters need only the `baas` binary (or single Docker image) and PostgreSQL/Supabase.
+- **Zero dual-write & zero vendor lock-in:** Self-hosters need only the `baas` binary (or single Docker image) and any PostgreSQL 16+ instance.
 - **High throughput & low memory:** Goroutines handle thousands of concurrent slow outbound webhook deliveries in tens of megabytes of RAM, comfortably targeting `2,000+` sustained / `5,000+` burst webhooks/sec and `<15ms` p95 ingestion latency on co-located Postgres.
 - **Cleaner security boundaries:** `net.Dialer.Control`, `crypto/subtle`, `sqlc`, and explicit Postgres RLS roles eliminate entire classes of runtime bugs.
 - **Stronger industry alignment:** Matches the Go + PostgreSQL standard established by Convoy, Formance, and Blnk.
 
 ### Trade-offs & Mitigations
-- **Postgres absorbs queue write load:** River creates `river_job` churn alongside event inserts. Mitigated by UUIDv7 keys, partition-ready event tables, tuned autovacuum, and documenting direct vs. pooled Supabase connection guidance (`pgx.QueryExecModeSimpleProtocol` for Supavisor).
+- **Postgres absorbs queue write load:** River creates `river_job` churn alongside event inserts. Mitigated by UUIDv7 keys, partition-ready event tables, tuned autovacuum, and documenting direct vs. pooled Postgres connection guidance (`pgx.QueryExecModeSimpleProtocol` when behind PgBouncer/transaction poolers).
 - **No dynamic Python adapter plugins:** Custom provider adapters are implemented in Go behind the `ProviderAdapter` interface or configured declaratively via the Generic Custom HMAC adapter's JSONPath mappings (zero code required for most custom webhooks).

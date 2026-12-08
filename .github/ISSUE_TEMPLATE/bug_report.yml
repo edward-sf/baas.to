@@ -43,4 +43,4 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Version/commit SHA, Go version, Postgres/Supabase setup, optional Redis version.
+      description: Version/commit SHA, Go version, PostgreSQL host/version (and pooler if any), optional Valkey/Redis version.

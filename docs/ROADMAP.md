@@ -17,18 +17,18 @@ flowchart LR
 
 ## Phase 1 — `v0.1.0`: Foundation, Schema & Zero-Drop Ingestion Core ([#1](https://github.com/edward-sf/baas.to/issues/1))
 
-**Goal:** Stand up the Go (`chi` + `Huma` + `pgx/v5` + `sqlc` + River) engineering scaffold, role-separated Supabase Postgres RLS schema, and an atomic, zero-drop webhook ingestion endpoint.
+**Goal:** Stand up the Go (`chi` + `Huma` + `pgx/v5` + `sqlc` + River) engineering scaffold, role-separated PostgreSQL 16+ RLS schema, and an atomic, zero-drop webhook ingestion endpoint.
 
 ### Sub-Issues
-- [#2](https://github.com/edward-sf/baas.to/issues/2) — Scaffold Go (`chi`/Huma/`pgx`/River) repo, Docker Compose dev stack, and CI pipeline (with `golangci-lint` & `gitleaks`)
-- [#3](https://github.com/edward-sf/baas.to/issues/3) — Design multi-tenant Supabase Postgres schema (`goose` + `sqlc`), RLS role separation (`baas_migrator`/`baas_app`), and `SECURITY DEFINER` bootstrap lookups
+- [#2](https://github.com/edward-sf/baas.to/issues/2) — Scaffold Go (`chi`/Huma/`pgx`/River) repo, Docker Compose dev stack, and CI pipeline (with `golangci-lint`, `gitleaks`, and `CodeQL`)
+- [#3](https://github.com/edward-sf/baas.to/issues/3) — Design multi-tenant PostgreSQL 16+ schema (`goose` + `sqlc`), RLS role separation (`baas_migrator`/`baas_app`), and `SECURITY DEFINER` bootstrap lookups
 - [#4](https://github.com/edward-sf/baas.to/issues/4) — Implement `POST /v1/ingest/{source_id}` with dual-secret verification, source caching, and atomic `raw_events` + River job insertion
 - [#5](https://github.com/edward-sf/baas.to/issues/5) — Add River worker bootstrap, `/healthz` + `/readyz` probes, and structured `log/slog` observability with trace IDs
 
 ### Exit Criteria
 - Valid (`202`), duplicate (`200` idempotent ack), invalid-signature (`401`), expired-timestamp (`401`), and oversized (`413`) webhooks are handled deterministically in a single DB transaction.
 - Zero-drop test passes: killing worker processes mid-burst leaves every accepted event durably queued in `river_job` + `raw_events` and drains to 100% completion on restart.
-- RLS cross-tenant isolation integration tests (`baas_app` role) and CI pipeline (`golangci-lint`, `go test -race`, `gitleaks`) run green on every PR.
+- RLS cross-tenant isolation integration tests (`baas_app` role) and CI pipeline (`golangci-lint`, `go test -race`, `gitleaks`, `CodeQL`) run green on every PR.
 
 ---
 
@@ -56,7 +56,7 @@ flowchart LR
 ### Sub-Issues
 - [#12](https://github.com/edward-sf/baas.to/issues/12) — Add `routes`, `delivery_attempts` (UUIDv7, partition-ready), and `dead_letter_events` schema and CRUD APIs
 - [#13](https://github.com/edward-sf/baas.to/issues/13) — Build declarative event filter engine and `net.Dialer.Control` SSRF-proof signed outbound River workers
-- [#14](https://github.com/edward-sf/baas.to/issues/14) — Implement per-route rate limiting (in-memory + optional Redis), exponential backoff with jitter, and circuit breakers
+- [#14](https://github.com/edward-sf/baas.to/issues/14) — Implement per-route rate limiting (in-memory + optional Valkey/Redis), exponential backoff with jitter, and circuit breakers
 - [#15](https://github.com/edward-sf/baas.to/issues/15) — Build DLQ inspection and cursor-bounded selective/bulk replay API with dry-run preview and chaos tests
 
 ### Exit Criteria
@@ -101,14 +101,14 @@ flowchart LR
 **Goal:** Prove throughput and reliability under realistic load, ship production observability and deployment guides, complete the security audit, and publish `v1.0.0`.
 
 ### Sub-Issues
-- [#26](https://github.com/edward-sf/baas.to/issues/26) — Build k6 load & chaos benchmark suite and publish throughput report (co-located Postgres vs. Supabase)
+- [#26](https://github.com/edward-sf/baas.to/issues/26) — Build k6 load & chaos benchmark suite and publish throughput report (co-located vs. remote/pooled Postgres)
 - [#27](https://github.com/edward-sf/baas.to/issues/27) — Add Prometheus `/metrics`, OpenTelemetry export, and starter Grafana dashboards/alerts
-- [#28](https://github.com/edward-sf/baas.to/issues/28) — Publish production deployment guides (Supabase, Docker, Fly/Railway/Helm) and Go Adapter SDK docs
+- [#28](https://github.com/edward-sf/baas.to/issues/28) — Publish production deployment guides (Docker, PostgreSQL/PgBouncer, Cloudflare Edge/Tunnel/Access, Fly/Railway/Helm) and Go Adapter SDK docs
 - [#29](https://github.com/edward-sf/baas.to/issues/29) — Complete `v1.0.0` security audit, GoReleaser + GHCR multi-arch packaging, and GA tag
 
 ### `v1.0.0` GA Release Checklist
 - [ ] Zero P0/P1 bugs or unresolved findings across OWASP API Top 10, RLS isolation, and SSRF/DNS-rebinding audits.
-- [ ] Load & chaos benchmark suite passes targets (`2,000+` sustained / `5,000+` burst webhooks/sec, `<15ms` p95 ingestion latency on co-located Postgres, `0` dropped events across restarts) and report published in `docs/benchmarks.md` (with separate hosted Supabase numbers).
+- [ ] Load & chaos benchmark suite passes targets (`2,000+` sustained / `5,000+` burst webhooks/sec, `<15ms` p95 ingestion latency on co-located Postgres, `0` dropped events across restarts) and report published in `docs/benchmarks.md` (with separate remote/pooled Postgres numbers).
 - [ ] Clean upgrade path documented (`v0.5.0` → `v1.0.0-rc.1` → `v1.0.0`).
 - [ ] Multi-arch Docker image (`ghcr.io/edward-sf/baas`), GoReleaser binaries (`linux`/`darwin`, `amd64`/`arm64`), and `v1.0.0` GitHub Release published.
 
@@ -117,4 +117,4 @@ flowchart LR
 ## Post-`v1.0.0` Horizons (Future)
 - Additional BaaS & open-banking provider adapters (Unit, Increase, Column, Treasury Prime, Adyen, Plaid, Moov).
 - Automated cross-provider reconciliation jobs and anomaly alerts (Slack / PagerDuty).
-- Hosted multi-region SaaS (`in.baas.to`), SSO/SAML, RBAC, and cold-storage compliance archival (S3/Parquet).
+- Hosted multi-region SaaS (`in.baas.to`), SSO/SAML, RBAC, and cold-storage compliance archival (S3-compatible object storage / Parquet — e.g., Cloudflare R2, AWS S3, MinIO).

@@ -20,7 +20,7 @@ Every team integrating payment gateways or Banking-as-a-Service (BaaS) APIs rebu
 
 - **Embedded finance & fintech engineering teams** building on Stripe (Payments, Connect, Treasury) and BaaS/banking APIs who want a battle-tested webhook ingestion, normalization, and audit layer out of the box.
 - **Platform & backend engineers** who need one canonical financial event stream fanning out reliably to multiple internal services (core ledger, fraud/risk, accounting sync, notifications, analytics).
-- **Startups & solo founders** self-hosting a single static binary on Supabase Postgres (with zero extra broker dependencies required) who want production-grade reliability without maintaining custom webhook plumbing.
+- **Startups & solo founders** self-hosting a single static binary against any PostgreSQL 16+ database (with zero extra broker dependencies required) who want production-grade reliability without maintaining custom webhook plumbing.
 
 ---
 
@@ -32,8 +32,8 @@ Every team integrating payment gateways or Banking-as-a-Service (BaaS) APIs rebu
 | :--- | :--- | :--- |
 | **Ingestion & Queueing** | Single Go binary (`chi` + `Huma`), `pgx/v5` + River transactional Postgres queue, zero-drop persistence, dual-secret rotation | Managed multi-region HA endpoints (`in.baas.to`), autoscaling burst capacity |
 | **Provider Adapters** | **Stripe** (Payments, Connect, Treasury) + **Generic Custom HMAC** (declarative JSONPath) + open Go `ProviderAdapter` interface | Managed enterprise connector pack (Unit, Increase, Column, Treasury Prime, Adyen, Plaid) |
-| **Canonical Ledger** | Append-only `raw_events`, `canonical_events`, `ledger_entries` + projected `transactions` in Supabase Postgres with RLS | Cross-provider reconciliation jobs, Slack/PagerDuty anomaly alerts, S3/Parquet cold archival |
-| **Routing & DLQ** | Filter-based fan-out, SSRF-proof outbound HMAC signing, rate limiting (in-memory or optional Redis), circuit breakers, DLQ + replay | Cross-region failover routing, programmable transformations |
+| **Canonical Ledger** | Append-only `raw_events`, `canonical_events`, `ledger_entries` + projected `transactions` in PostgreSQL 16+ with RLS | Cross-provider reconciliation jobs, Slack/PagerDuty anomaly alerts, S3-compatible / Parquet cold archival |
+| **Routing & DLQ** | Filter-based fan-out, SSRF-proof outbound HMAC signing, rate limiting (in-memory or optional Valkey/Redis), circuit breakers, DLQ + replay | Cross-region failover routing, programmable transformations |
 | **Interfaces** | REST/OpenAPI 3.1 API, single `baas` CLI binary, embedded Vite + React SPA dashboard | Team SSO/SAML, granular RBAC, SOC 2 / PCI-DSS audit export packs, usage-based billing |
 
 ---
@@ -43,7 +43,7 @@ Every team integrating payment gateways or Banking-as-a-Service (BaaS) APIs rebu
 1. **Atomic Zero-Drop Ingestion (No Dual-Write):** Cryptographic signature verification, idempotent `raw_events` persistence (`UNIQUE (tenant_id, source_id, external_event_id)`), and **River** job insertion happen inside the **exact same Postgres transaction** before returning `202 Accepted`. There is no separate broker dual-write window between database commit and queue publish.
 2. **Exact Integer Money Arithmetic:** All monetary amounts are stored as `BIGINT` minor currency units (`amount_minor`, e.g., `1999` with `USD` = $19.99) alongside `CHAR(3)` ISO-4217 currency codes. Floating-point types (`float32`/`float64`/`DOUBLE PRECISION`) are prohibited across the entire pipeline.
 3. **Strict Idempotency & Out-of-Order Resilience:** Duplicate webhook deliveries return clean idempotent acknowledgments (`200 OK`) without duplicating ledger entries or downstream fan-out. Financial records are split into strictly append-only **`ledger_entries`** (every state transition and money movement) and a materialized **`transactions`** projection updated under row-level locks with monotonic state-rank guards so late/out-of-order webhooks never regress terminal states (`settled`, `reversed`) and partial refunds/disputes accumulate accurately.
-4. **Multi-Tenant Defense in Depth (Supabase RLS + Role Separation):** Every tenant-scoped table carries `tenant_id` and `environment` (`sandbox` | `live`), protected by Postgres Row-Level Security with `FORCE ROW LEVEL SECURITY` and strict DB role separation (`baas_migrator` table owner vs. `baas_app` with `NOBYPASSRLS`). Pre-auth lookups (`source_id`, `api_key_hash`) use narrow `SECURITY DEFINER` Postgres functions rather than bypassing RLS, and policies safely guard pooled sessions via `NULLIF(current_setting('app.tenant_id', true), '')::uuid` with Supavisor/PgBouncer simple-protocol support.
+4. **Multi-Tenant Defense in Depth (PostgreSQL RLS + Role Separation):** Every tenant-scoped table carries `tenant_id` and `environment` (`sandbox` | `live`), protected by Postgres Row-Level Security with `FORCE ROW LEVEL SECURITY` and strict DB role separation (`baas_migrator` table owner vs. `baas_app` with `NOBYPASSRLS`). Pre-auth lookups (`source_id`, `api_key_hash`) use narrow `SECURITY DEFINER` Postgres functions rather than bypassing RLS, and policies safely guard pooled sessions via `NULLIF(current_setting('app.tenant_id', true), '')::uuid` with PgBouncer/transaction-pooler simple-protocol support.
 5. **DNS-Rebinding-Proof Signed Outbound Routing:** Outbound fan-out workers enforce SSRF protection inside Go's `net.Dialer.Control` hook—validating the actual connected IP after DNS resolution against loopback, RFC1918, IPv4-mapped IPv6, link-local, CGNAT (`100.64.0.0/10`), and cloud-metadata CIDRs while preserving TLS SNI and disabling HTTP redirects (`http.ErrUseLastResponse`). Every outbound delivery is signed with `X-Baas-Signature`, `X-Baas-Timestamp`, `X-Baas-Delivery-Id`, and `X-Baas-Idempotency-Key`.
 
 ---
@@ -88,4 +88,4 @@ To deliver a focused, rock-solid `v1.0.0`, the following are intentionally out o
 - **Not a full accounting/ERP suite:** Records an authoritative, immutable financial event/movement log and transaction state projection—not general-ledger charts of accounts, invoicing, or tax filing.
 - **Not an outbound payment initiation SDK:** Inbound webhook & financial event hub only (does not wrap outbound payment creation APIs across providers).
 - **Not a self-serve SaaS billing portal:** Tenant and API key management is handled via API, CLI, and dashboard; subscription billing for hosted `baas.to` is post-`v1.0.0`.
-- **No Kafka or Kubernetes prerequisite:** A single Go binary + Postgres (with River) keeps local dev and self-hosting trivial—with Redis strictly optional for multi-node rate limiting and circuit breakers.
+- **No Kafka or Kubernetes prerequisite:** A single Go binary + PostgreSQL 16+ (with River) keeps local dev and self-hosting trivial—with Valkey/Redis strictly optional for multi-node rate limiting and circuit breakers.
