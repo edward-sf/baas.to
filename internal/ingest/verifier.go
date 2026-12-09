@@ -16,13 +16,15 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/edward-sf/baas.to/internal/adapter"
 )
 
 const (
 	// ProviderStripe is the built-in Stripe webhook provider identifier.
-	ProviderStripe = "stripe"
+	ProviderStripe = adapter.ProviderStripe
 	// ProviderCustomHMAC is the built-in generic custom HMAC-SHA256 provider identifier.
-	ProviderCustomHMAC = "custom_hmac"
+	ProviderCustomHMAC = adapter.ProviderCustomHMAC
 
 	// MaxExternalEventIDLength bounds external_event_id length safely below
 	// PostgreSQL B-tree primary-key index row size limits (~2704 bytes).
@@ -42,12 +44,13 @@ const (
 )
 
 var (
-	// ErrInvalidSignature indicates missing, malformed, or mismatched webhook signatures.
-	ErrInvalidSignature = errors.New("invalid webhook signature")
-	// ErrTimestampExpired indicates the webhook timestamp falls outside the replay window.
-	ErrTimestampExpired = errors.New("webhook timestamp outside replay window")
-	// ErrInvalidPayload indicates a malformed JSON body or missing/oversized event ID.
-	ErrInvalidPayload = errors.New("invalid webhook payload")
+	// ErrInvalidSignature aliases adapter.ErrInvalidSignature so built-in and community
+	// adapters share one error contract with ingestion secret-rotation refresh and HTTP 401 mapping.
+	ErrInvalidSignature = adapter.ErrInvalidSignature
+	// ErrTimestampExpired aliases adapter.ErrTimestampExpired (HTTP 401 without secret refresh).
+	ErrTimestampExpired = adapter.ErrTimestampExpired
+	// ErrInvalidPayload aliases adapter.ErrInvalidPayload (HTTP 400).
+	ErrInvalidPayload = adapter.ErrInvalidPayload
 	// ErrUnsupportedProvider indicates an unrecognized source provider configuration.
 	ErrUnsupportedProvider = errors.New("unsupported webhook provider")
 )
@@ -113,6 +116,9 @@ func VerifySignature(
 	}
 	if replayWindow <= 0 {
 		replayWindow = 5 * time.Minute
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
 	}
 
 	switch provider {

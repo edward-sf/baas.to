@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"sync"
+
+	"github.com/google/uuid"
+
+	"github.com/edward-sf/baas.to/internal/domain"
 )
 
 // Registry is a concurrency-safe registry of ProviderAdapter implementations keyed
@@ -120,12 +123,16 @@ func (r *Registry) ValidateSource(provider string, sourceConfig json.RawMessage)
 	return nil
 }
 
-// NormalizeAndValidate resolves the adapter for provider, runs Normalize, and enforces
-// all canonical domain invariants and tenant/environment/source ownership guards on the result.
+// NormalizeAndValidate validates input, resolves the adapter for provider, runs Normalize,
+// and enforces all canonical domain invariants, nil pre-persistence IDs, partition-key match,
+// and tenant/environment/source ownership guards on the result.
 func (r *Registry) NormalizeAndValidate(ctx context.Context, provider string, input NormalizeInput) (NormalizationResult, error) {
 	a, err := r.Get(provider)
 	if err != nil {
 		return NormalizationResult{}, err
+	}
+	if inputErr := validateNormalizeInput(input); inputErr != nil {
+		return NormalizationResult{}, inputErr
 	}
 
 	res, err := a.Normalize(ctx, input)
@@ -133,56 +140,81 @@ func (r *Registry) NormalizeAndValidate(ctx context.Context, provider string, in
 		return NormalizationResult{}, err
 	}
 
+	if res.Event.ID != uuid.Nil {
+		return NormalizationResult{}, fmt.Errorf("%w: adapter %q must not pre-populate canonical event id", domain.ErrInvalidCanonicalEvent, provider)
+	}
 	if err := res.Event.ValidateNormalized(); err != nil {
 		return NormalizationResult{}, err
 	}
 	if res.Event.Provider != provider {
-		return NormalizationResult{}, fmt.Errorf("adapter %q returned mismatched event provider %q", provider, res.Event.Provider)
+		return NormalizationResult{}, fmt.Errorf("%w: adapter %q returned mismatched event provider %q", domain.ErrInvalidCanonicalEvent, provider, res.Event.Provider)
 	}
 	if res.Event.TenantID != input.TenantID || res.Event.Environment != input.Environment || res.Event.SourceID != input.SourceID {
-		return NormalizationResult{}, fmt.Errorf("adapter %q returned canonical event with mismatched tenant/environment/source scope", provider)
+		return NormalizationResult{}, fmt.Errorf("%w: adapter %q returned canonical event with mismatched tenant/environment/source scope", domain.ErrInvalidCanonicalEvent, provider)
 	}
 	if res.Event.RawEventID != input.RawEventID {
-		return NormalizationResult{}, fmt.Errorf("adapter %q returned canonical event with mismatched raw_event_id", provider)
+		return NormalizationResult{}, fmt.Errorf("%w: adapter %q returned canonical event with mismatched raw_event_id", domain.ErrInvalidCanonicalEvent, provider)
 	}
+	if !res.Event.RawEventCreatedAt.Equal(input.RawEventCreatedAt) {
+		return NormalizationResult{}, fmt.Errorf("%w: adapter %q returned canonical event with mismatched raw_event_created_at", domain.ErrInvalidCanonicalEvent, provider)
+	}
+	if input.ExternalEventID != "" && res.Event.ExternalEventID != input.ExternalEventID {
+		return NormalizationResult{}, fmt.Errorf("%w: adapter %q returned canonical event with mismatched external_event_id", domain.ErrInvalidCanonicalEvent, provider)
+	}
+	res.Event.RawEventCreatedAt = res.Event.RawEventCreatedAt.UTC()
+	res.Event.OccurredAt = res.Event.OccurredAt.UTC()
 
 	for i := range res.LedgerEntries {
 		entry := &res.LedgerEntries[i]
+		if entry.ID != uuid.Nil {
+			return NormalizationResult{}, fmt.Errorf("%w: ledger_entries[%d]: adapter %q must not pre-populate id", domain.ErrInvalidLedgerEntry, i, provider)
+		}
+		if entry.CanonicalEventID != uuid.Nil {
+			return NormalizationResult{}, fmt.Errorf("%w: ledger_entries[%d]: adapter %q must not pre-populate canonical_event_id", domain.ErrInvalidLedgerEntry, i, provider)
+		}
 		if err := entry.ValidateNormalized(); err != nil {
 			return NormalizationResult{}, fmt.Errorf("ledger_entries[%d]: %w", i, err)
 		}
 		if entry.TenantID != input.TenantID || entry.Environment != input.Environment || entry.SourceID != input.SourceID {
-			return NormalizationResult{}, fmt.Errorf("ledger_entries[%d]: adapter %q returned mismatched tenant/environment/source scope", i, provider)
+			return NormalizationResult{}, fmt.Errorf("%w: ledger_entries[%d]: adapter %q returned mismatched tenant/environment/source scope", domain.ErrInvalidLedgerEntry, i, provider)
 		}
+		entry.OccurredAt = entry.OccurredAt.UTC()
 	}
 
 	return res, nil
 }
 
+func validateNormalizeInput(input NormalizeInput) error {
+	if input.TenantID == uuid.Nil {
+		return fmt.Errorf("%w: normalize input tenant_id is required", ErrInvalidPayload)
+	}
+	if !input.Environment.Valid() {
+		return fmt.Errorf("%w: normalize input invalid environment %q", ErrInvalidPayload, input.Environment)
+	}
+	if input.SourceID == uuid.Nil {
+		return fmt.Errorf("%w: normalize input source_id is required", ErrInvalidPayload)
+	}
+	if input.RawEventID == uuid.Nil {
+		return fmt.Errorf("%w: normalize input raw_event_id is required", ErrInvalidPayload)
+	}
+	if input.RawEventCreatedAt.IsZero() {
+		return fmt.Errorf("%w: normalize input raw_event_created_at is required", ErrInvalidPayload)
+	}
+	if len(bytes.TrimSpace(input.RawBody)) == 0 {
+		return fmt.Errorf("%w: normalize input raw_body is required", ErrInvalidPayload)
+	}
+	return nil
+}
+
 // validateSourceConfigJSONObject ensures sourceConfig is either empty (defaulting to `{}`)
-// or a single valid JSON object matching sources.config CHECK (jsonb_typeof(config) = 'object').
-// Uses json.NewDecoder with UseNumber() to avoid float64 coercion.
+// or a single valid PostgreSQL-JSONB-safe UTF-8 JSON object free of \u0000 and trailing tokens.
 func validateSourceConfigJSONObject(raw json.RawMessage) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return json.RawMessage(`{}`), nil
 	}
-	if trimmed[0] != '{' {
-		return nil, errors.New("config must be a JSON object")
-	}
-
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil {
-		return nil, fmt.Errorf("invalid JSON object: %w", err)
-	}
-	if obj == nil {
-		return nil, errors.New("config must be a non-null JSON object")
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, errors.New("config must contain a single JSON object")
+	if err := domain.ValidateJSONBObject(trimmed); err != nil {
+		return nil, err
 	}
 	return trimmed, nil
 }

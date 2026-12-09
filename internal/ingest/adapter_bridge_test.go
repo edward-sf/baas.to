@@ -39,44 +39,75 @@ func TestBuiltinRegistryAndSourceCreateValidation(t *testing.T) {
 		SigningSecretCiphertext: []byte("synthetic_ciphertext_bytes"),
 		KeyVersion:              1,
 		ReplayWindowSeconds:     300,
-		Config:                  []byte(`{}`),
+		Config:                  nil, // Empty config must be normalized in-place to `{}`.
 	}
-	if err := ValidateSourceCreate(reg, validStripeParams); err != nil {
+	if err := ValidateSourceCreate(reg, &validStripeParams); err != nil {
 		t.Fatalf("ValidateSourceCreate(valid stripe) error = %v", err)
+	}
+	if string(validStripeParams.Config) != "{}" {
+		t.Fatalf("normalized Config = %q, want {}", string(validStripeParams.Config))
 	}
 
 	validCustomParams := validStripeParams
 	validCustomParams.Provider = adapter.ProviderCustomHMAC
 	validCustomParams.Config = []byte(`{"signature_header":"X-Partner-Sig","timestamp_header":"X-Partner-Ts"}`)
-	if err := ValidateSourceCreate(reg, validCustomParams); err != nil {
+	if err := ValidateSourceCreate(reg, &validCustomParams); err != nil {
 		t.Fatalf("ValidateSourceCreate(valid custom_hmac) error = %v", err)
 	}
 
 	// Unregistered provider fails closed at source creation time.
 	badProvider := validStripeParams
 	badProvider.Provider = "unregistered_baas"
-	if err := ValidateSourceCreate(reg, badProvider); !errors.Is(err, adapter.ErrUnknownProvider) {
+	if err := ValidateSourceCreate(reg, &badProvider); !errors.Is(err, adapter.ErrUnknownProvider) {
 		t.Fatalf("ValidateSourceCreate(unknown provider) = %v, want ErrUnknownProvider", err)
 	}
 
 	// Unknown config key for baseline stripe fails closed.
 	badStripeCfg := validStripeParams
 	badStripeCfg.Config = []byte(`{"unexpected_key":true}`)
-	if err := ValidateSourceCreate(reg, badStripeCfg); !errors.Is(err, adapter.ErrInvalidSourceConfig) {
+	if err := ValidateSourceCreate(reg, &badStripeCfg); !errors.Is(err, adapter.ErrInvalidSourceConfig) {
 		t.Fatalf("ValidateSourceCreate(bad stripe config) = %v, want ErrInvalidSourceConfig", err)
 	}
 
-	// Invalid header name in custom_hmac config fails closed.
-	badCustomCfg := validCustomParams
-	badCustomCfg.Config = []byte(`{"signature_header":"X-Bad Header\r\n"}`)
-	if err := ValidateSourceCreate(reg, badCustomCfg); !errors.Is(err, adapter.ErrInvalidSourceConfig) {
-		t.Fatalf("ValidateSourceCreate(bad custom header) = %v, want ErrInvalidSourceConfig", err)
+	// Invalid header names (CRLF without inner space, whitespace-only, empty) and unknown keys in custom_hmac fail closed.
+	for _, badCfg := range []string{
+		`{"signature_header":"X-Sig\r\n"}`,
+		`{"signature_header":"X-Bad Header"}`,
+		`{"signature_header":"   "}`,
+		`{"signature_header":""}`,
+		`{"signautre_header":"X-Typo"}`,
+		`{"signature_header":"X-Sig","bad_mapping":true}`,
+	} {
+		badCustomCfg := validCustomParams
+		badCustomCfg.Config = []byte(badCfg)
+		if err := ValidateSourceCreate(reg, &badCustomCfg); !errors.Is(err, adapter.ErrInvalidSourceConfig) {
+			t.Fatalf("ValidateSourceCreate(%s) = %v, want ErrInvalidSourceConfig", badCfg, err)
+		}
 	}
 
-	// Out-of-bounds replay window fails closed.
+	// DB parity checks: nil IDs, secondary secret/version mismatch, control chars in Name, out-of-range replay window.
+	badID := validStripeParams
+	badID.ID = uuid.Nil
+	if err := ValidateSourceCreate(reg, &badID); err == nil {
+		t.Fatal("expected error for nil source id")
+	}
+
+	badSecondary := validStripeParams
+	badSecondary.SecondarySecretCiphertext = []byte("synthetic_secondary_ct")
+	badSecondary.SecondaryKeyVersion = nil
+	if err := ValidateSourceCreate(reg, &badSecondary); err == nil {
+		t.Fatal("expected error for unpaired secondary_secret_ciphertext")
+	}
+
+	badName := validStripeParams
+	badName.Name = "Bad\x00Name"
+	if err := ValidateSourceCreate(reg, &badName); err == nil {
+		t.Fatal("expected error for control char in source name")
+	}
+
 	badReplay := validStripeParams
 	badReplay.ReplayWindowSeconds = 86401
-	if err := ValidateSourceCreate(reg, badReplay); err == nil {
+	if err := ValidateSourceCreate(reg, &badReplay); err == nil {
 		t.Fatal("expected error for replay_window_seconds > 86400")
 	}
 }
@@ -101,14 +132,25 @@ func TestBuiltinAdaptersLifecycleMethods(t *testing.T) {
 	hdrs := http.Header{
 		"Stripe-Signature": []string{ComputeStripeSignatureHeader(secret, now, body)},
 	}
+	// Verify zero VerifyInput.Now defaults safely to time.Now().UTC().
 	if verifyErr := stripeAdapter.VerifySignature(t.Context(), adapter.VerifyInput{
 		Headers:       hdrs,
 		RawBody:       body,
 		PrimarySecret: secret,
 		ReplayWindow:  5 * time.Minute,
-		Now:           now,
 	}); verifyErr != nil {
-		t.Fatalf("stripeAdapter.VerifySignature() error = %v", verifyErr)
+		t.Fatalf("stripeAdapter.VerifySignature(zero Now) error = %v", verifyErr)
+	}
+
+	// Sentinel errors align between internal/adapter and internal/ingest.
+	if badErr := stripeAdapter.VerifySignature(t.Context(), adapter.VerifyInput{
+		Headers:       hdrs,
+		RawBody:       body,
+		PrimarySecret: []byte("wrong_secret"),
+		ReplayWindow:  5 * time.Minute,
+		Now:           now,
+	}); !errors.Is(badErr, adapter.ErrInvalidSignature) || !errors.Is(badErr, ErrInvalidSignature) {
+		t.Fatalf("stripeAdapter.VerifySignature(wrong secret) = %v, want adapter/ingest ErrInvalidSignature", badErr)
 	}
 
 	eventID, err := stripeAdapter.ExtractEventID(t.Context(), adapter.ExtractInput{

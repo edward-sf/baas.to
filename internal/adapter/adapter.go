@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -27,13 +26,20 @@ const (
 
 var (
 	// ErrInvalidProviderSlug indicates a provider slug violates ^[a-z][a-z0-9_]{1,63}$.
-	ErrInvalidProviderSlug = errors.New("invalid provider slug")
+	ErrInvalidProviderSlug = domain.ErrInvalidProviderSlug
 	// ErrUnknownProvider indicates no adapter is registered for the requested provider slug.
 	ErrUnknownProvider = errors.New("unknown webhook provider")
 	// ErrDuplicateProvider indicates an adapter is already registered for the provider slug.
 	ErrDuplicateProvider = errors.New("duplicate webhook provider registration")
 	// ErrInvalidSourceConfig indicates a source's JSON configuration is malformed or rejected by its adapter.
 	ErrInvalidSourceConfig = errors.New("invalid source configuration")
+	// ErrInvalidSignature indicates missing, malformed, or mismatched webhook signatures.
+	// Ingestion treats this sentinel as eligible for rate-limited dual-secret rotation refresh + HTTP 401.
+	ErrInvalidSignature = errors.New("invalid webhook signature")
+	// ErrTimestampExpired indicates the webhook timestamp falls outside the configured replay window (HTTP 401).
+	ErrTimestampExpired = errors.New("webhook timestamp outside replay window")
+	// ErrInvalidPayload indicates a malformed JSON body or missing/oversized external event ID (HTTP 400).
+	ErrInvalidPayload = errors.New("invalid webhook payload")
 	// ErrUnparseablePayload indicates a verified webhook body could not be normalized cleanly.
 	ErrUnparseablePayload = errors.New("unparseable webhook payload")
 	// ErrNotImplemented indicates a lifecycle method is not yet implemented for a baseline adapter.
@@ -43,19 +49,7 @@ var (
 // ValidateProviderSlug enforces the PostgreSQL sources.provider constraint:
 // ^[a-z][a-z0-9_]{1,63}$ (2 to 64 lowercase ASCII characters starting with a-z).
 func ValidateProviderSlug(slug string) error {
-	if len(slug) < 2 || len(slug) > 64 {
-		return fmt.Errorf("%w: %q length must be 2..64", ErrInvalidProviderSlug, slug)
-	}
-	if slug[0] < 'a' || slug[0] > 'z' {
-		return fmt.Errorf("%w: %q must start with lowercase ASCII letter", ErrInvalidProviderSlug, slug)
-	}
-	for i := 1; i < len(slug); i++ {
-		c := slug[i]
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
-			return fmt.Errorf("%w: %q contains disallowed character", ErrInvalidProviderSlug, slug)
-		}
-	}
-	return nil
+	return domain.ValidateProviderSlug(slug)
 }
 
 // VerifyInput carries exact wire bytes, headers, and decrypted secrets for

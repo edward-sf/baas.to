@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,8 +17,8 @@ import (
 )
 
 const (
-	// MaxExternalIDLength bounds external_event_id and external_object_id safely below
-	// PostgreSQL B-tree index limits.
+	// MaxExternalIDLength bounds external_event_id, external_object_id, and provider_event_type
+	// safely below PostgreSQL B-tree index limits.
 	MaxExternalIDLength = 256
 	// MaxEventTypeLength bounds dot-delimited canonical event_type strings.
 	MaxEventTypeLength = 128
@@ -35,6 +37,8 @@ var (
 	ErrInvalidDirection = errors.New("invalid ledger direction")
 	// ErrInvalidStatus indicates an unrecognized transaction status.
 	ErrInvalidStatus = errors.New("invalid transaction status")
+	// ErrInvalidProviderSlug indicates a provider slug violates ^[a-z][a-z0-9_]{1,63}$.
+	ErrInvalidProviderSlug = errors.New("invalid provider slug")
 )
 
 // EventType is a provider-agnostic, lowercase dot-delimited canonical event type.
@@ -182,8 +186,8 @@ func (s TransactionStatus) Validate() error {
 	}
 }
 
-// StateRank returns the monotonic projection rank for out-of-order transition guards.
-// Terminal states (settled, failed, canceled, reversed) never regress to lower-ranked states.
+// StateRank returns the monotonic projection rank for reporting and tie-breaking.
+// Projection workers MUST enforce state transitions via CanTransition rather than raw rank comparisons.
 func (s TransactionStatus) StateRank() int {
 	switch s {
 	case StatusPending:
@@ -201,24 +205,31 @@ func (s TransactionStatus) StateRank() int {
 	}
 }
 
-// IsTerminal reports whether s is a terminal transaction projection state.
+// IsTerminal reports whether s is a settled/closed lifecycle state.
+// Note: StatusSettled may still advance to StatusReversed (e.g. full refund, lost dispute,
+// or ACH return). Callers optimizing projection skips must check IsAbsorbing() or CanTransition().
 func (s TransactionStatus) IsTerminal() bool {
 	switch s {
-	case StatusSettled, StatusFailed, StatusCanceled, StatusReversed:
+	case StatusSettled, StatusCanceled, StatusReversed:
 		return true
 	default:
 		return false
 	}
 }
 
-// CanTransition reports whether projecting from current to next respects the monotonic
-// state-rank guard:
-//   - Any valid status advances from an empty/unset initial status.
-//   - Equal status is idempotent (allowed).
-//   - Non-terminal states may advance to strictly higher-ranked states.
-//   - Terminal states (settled, failed, canceled) never regress or flip laterally;
-//     only settled -> reversed (rank 40 -> 50) is allowed (e.g. full reversal/chargeback loss).
-//   - Reversed is the absorbing terminal state.
+// IsAbsorbing reports whether s has no outgoing transitions to any other state.
+func (s TransactionStatus) IsAbsorbing() bool {
+	return s == StatusCanceled || s == StatusReversed
+}
+
+// CanTransition enforces the monotonic financial transaction projection state machine:
+//   - Any valid status initializes an empty/unset status; equal status is idempotent.
+//   - pending -> authorized | captured | settled | failed | canceled | reversed
+//   - authorized -> captured | settled | failed | canceled | reversed
+//   - captured -> settled | reversed (captured funds cannot fail or cancel; only settle or reverse)
+//   - failed -> authorized | captured | settled | canceled (supports retryable PaymentIntents on the same external_object_id)
+//   - settled -> reversed (e.g. full reversal, chargeback loss, ACH return; never regresses or flips to failed/canceled)
+//   - canceled and reversed are strictly absorbing.
 func CanTransition(current, next TransactionStatus) bool {
 	if err := next.Validate(); err != nil {
 		return false
@@ -232,10 +243,23 @@ func CanTransition(current, next TransactionStatus) bool {
 	if current == next {
 		return true
 	}
-	if current == StatusFailed || current == StatusCanceled || current == StatusReversed {
+
+	switch current {
+	case StatusPending:
+		return true
+	case StatusAuthorized:
+		return next != StatusPending
+	case StatusCaptured:
+		return next == StatusSettled || next == StatusReversed
+	case StatusFailed:
+		return next == StatusAuthorized || next == StatusCaptured || next == StatusSettled || next == StatusCanceled
+	case StatusSettled:
+		return next == StatusReversed
+	case StatusCanceled, StatusReversed:
+		return false
+	default:
 		return false
 	}
-	return next.StateRank() > current.StateRank()
 }
 
 // CanonicalEvent is the vendor-neutral normalized event persisted append-only in
@@ -257,6 +281,24 @@ type CanonicalEvent struct {
 	Metadata          json.RawMessage `json:"metadata,omitempty"`
 }
 
+// LogValue implements slog.LogValuer so normalized Data/Metadata payloads never leak PII into logs.
+func (e CanonicalEvent) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("id", e.ID.String()),
+		slog.String("tenant_id", e.TenantID.String()),
+		slog.String("environment", string(e.Environment)),
+		slog.String("source_id", e.SourceID.String()),
+		slog.String("raw_event_id", e.RawEventID.String()),
+		slog.String("provider", e.Provider),
+		slog.String("provider_event_type", e.ProviderEventType),
+		slog.String("external_event_id", e.ExternalEventID),
+		slog.String("event_type", string(e.EventType)),
+		slog.String("external_object_id", e.ExternalObjectID),
+		slog.Int("data_bytes", len(e.Data)),
+		slog.Int("metadata_bytes", len(e.Metadata)),
+	)
+}
+
 // ValidateNormalized enforces all domain invariants for an adapter-produced CanonicalEvent
 // prior to database ID assignment.
 func (e CanonicalEvent) ValidateNormalized() error {
@@ -275,7 +317,10 @@ func (e CanonicalEvent) ValidateNormalized() error {
 	if e.RawEventCreatedAt.IsZero() {
 		return fmt.Errorf("%w: raw_event_created_at is required", ErrInvalidCanonicalEvent)
 	}
-	if err := validateProviderSlug(e.Provider); err != nil {
+	if err := ValidateProviderSlug(e.Provider); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidCanonicalEvent, err)
+	}
+	if err := validateExternalID("provider_event_type", e.ProviderEventType, false); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidCanonicalEvent, err)
 	}
 	if err := validateExternalID("external_event_id", e.ExternalEventID, true); err != nil {
@@ -290,10 +335,10 @@ func (e CanonicalEvent) ValidateNormalized() error {
 	if e.OccurredAt.IsZero() {
 		return fmt.Errorf("%w: occurred_at is required", ErrInvalidCanonicalEvent)
 	}
-	if err := validateJSONObject("data", e.Data, true); err != nil {
+	if err := validateJSONObjectField("data", e.Data, true); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidCanonicalEvent, err)
 	}
-	if err := validateJSONObject("metadata", e.Metadata, false); err != nil {
+	if err := validateJSONObjectField("metadata", e.Metadata, false); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidCanonicalEvent, err)
 	}
 	return nil
@@ -323,6 +368,24 @@ type LedgerEntry struct {
 	Status           TransactionStatus `json:"status"`
 	OccurredAt       time.Time         `json:"occurred_at"`
 	Metadata         json.RawMessage   `json:"metadata,omitempty"`
+}
+
+// LogValue implements slog.LogValuer so Metadata never leaks PII into structured logs.
+func (l LedgerEntry) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("id", l.ID.String()),
+		slog.String("tenant_id", l.TenantID.String()),
+		slog.String("environment", string(l.Environment)),
+		slog.String("source_id", l.SourceID.String()),
+		slog.String("canonical_event_id", l.CanonicalEventID.String()),
+		slog.String("external_object_id", l.ExternalObjectID),
+		slog.String("entry_type", string(l.EntryType)),
+		slog.String("direction", string(l.Direction)),
+		slog.Int64("amount_minor", l.AmountMinor),
+		slog.String("currency", string(l.Currency)),
+		slog.String("status", string(l.Status)),
+		slog.Int("metadata_bytes", len(l.Metadata)),
+	)
 }
 
 // Money returns the LedgerEntry's exact monetary value.
@@ -363,7 +426,7 @@ func (l LedgerEntry) ValidateNormalized() error {
 	if l.OccurredAt.IsZero() {
 		return fmt.Errorf("%w: occurred_at is required", ErrInvalidLedgerEntry)
 	}
-	if err := validateJSONObject("metadata", l.Metadata, false); err != nil {
+	if err := validateJSONObjectField("metadata", l.Metadata, false); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidLedgerEntry, err)
 	}
 	return nil
@@ -380,17 +443,50 @@ func (l LedgerEntry) Validate() error {
 	return l.ValidateNormalized()
 }
 
-func validateProviderSlug(slug string) error {
+// ValidateProviderSlug enforces the PostgreSQL sources.provider constraint:
+// ^[a-z][a-z0-9_]{1,63}$ (2 to 64 lowercase ASCII characters starting with a-z).
+func ValidateProviderSlug(slug string) error {
 	if len(slug) < 2 || len(slug) > 64 {
-		return fmt.Errorf("invalid provider slug %q: length must be 2..64", slug)
+		return fmt.Errorf("%w: %q length must be 2..64", ErrInvalidProviderSlug, slug)
 	}
 	if slug[0] < 'a' || slug[0] > 'z' {
-		return fmt.Errorf("invalid provider slug %q: must start with lowercase ASCII letter", slug)
+		return fmt.Errorf("%w: %q must start with lowercase ASCII letter", ErrInvalidProviderSlug, slug)
 	}
 	for i := 1; i < len(slug); i++ {
 		c := slug[i]
 		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
-			return fmt.Errorf("invalid provider slug %q: disallowed character", slug)
+			return fmt.Errorf("%w: %q contains disallowed character", ErrInvalidProviderSlug, slug)
+		}
+	}
+	return nil
+}
+
+// ValidateJSONBObject validates that raw is a single valid UTF-8 JSON object free of
+// Unicode NUL (\u0000) code points that PostgreSQL JSONB rejects (SQLSTATE 22P05 / 22021).
+func ValidateJSONBObject(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return errors.New("JSON object is required")
+	}
+	if !utf8.Valid(trimmed) {
+		return errors.New("JSON object must be valid UTF-8")
+	}
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
+		return errors.New("must be a single valid JSON object")
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("decode JSON object: %w", err)
+		}
+		if s, ok := tok.(string); ok && strings.ContainsRune(s, '\x00') {
+			return errors.New("JSON object must not contain Unicode NUL (\\u0000)")
 		}
 	}
 	return nil
@@ -402,6 +498,12 @@ func validateExternalID(field, value string, required bool) error {
 			return fmt.Errorf("%s is required", field)
 		}
 		return nil
+	}
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s must not be whitespace-only", field)
+	}
+	if strings.TrimSpace(value) != value {
+		return fmt.Errorf("%s must not have leading or trailing whitespace", field)
 	}
 	if len(value) > MaxExternalIDLength {
 		return fmt.Errorf("%s exceeds max length %d", field, MaxExternalIDLength)
@@ -417,7 +519,7 @@ func validateExternalID(field, value string, required bool) error {
 	return nil
 }
 
-func validateJSONObject(field string, raw json.RawMessage, required bool) error {
+func validateJSONObjectField(field string, raw json.RawMessage, required bool) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		if required {
@@ -425,8 +527,8 @@ func validateJSONObject(field string, raw json.RawMessage, required bool) error 
 		}
 		return nil
 	}
-	if trimmed[0] != '{' || !json.Valid(trimmed) {
-		return fmt.Errorf("%s must be a valid JSON object", field)
+	if err := ValidateJSONBObject(trimmed); err != nil {
+		return fmt.Errorf("%s: %w", field, err)
 	}
 	return nil
 }

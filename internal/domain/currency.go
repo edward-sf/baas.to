@@ -30,9 +30,13 @@ const (
 	CurrencyBRL Currency = "BRL"
 )
 
-// iso4217MinorUnits maps active ISO-4217 3-letter alphabetic currency codes to
-// their standard minor-unit exponent (0 for zero-decimal currencies like JPY/KRW,
+// iso4217MinorUnits maps active circulating ISO-4217 3-letter alphabetic currency codes
+// to their standard minor-unit exponent (0 for zero-decimal currencies like JPY/KRW,
 // 2 for standard currencies like USD/EUR/GBP, 3 for KWD/BHD/OMR/etc.).
+//
+// Non-circulating fund, unit-of-account, precious-metal, and test codes (e.g. CLF, UYW,
+// XDR, XAU, XXX, XTS) are intentionally excluded. Transitional codes (ANG, BGN) remain
+// supported for backwards compatibility with legacy provider payloads.
 var iso4217MinorUnits = map[string]int{
 	"AED": 2, "AFN": 2, "ALL": 2, "AMD": 2, "ANG": 2, "AOA": 2, "ARS": 2, "AUD": 2,
 	"AWG": 2, "AZN": 2, "BAM": 2, "BBD": 2, "BDT": 2, "BGN": 2, "BHD": 3, "BIF": 0,

@@ -111,21 +111,44 @@ func CheckedSubInt64(a, b int64) (int64, error) {
 }
 
 // ParseAmountMinorJSON parses a json.Number (from json.Decoder with UseNumber()) strictly
-// as a base-10 integer int64 minor unit. Fractional numbers, scientific notation, and
-// non-integer strings are rejected to enforce zero floating-point money.
+// as a canonical RFC 8259 base-10 integer int64 minor unit ("0" or optional "-" followed
+// by [1-9][0-9]*). Fractional numbers, scientific notation, leading zeros, leading "+",
+// "-0", and surrounding whitespace are rejected to enforce zero floating-point money.
 func ParseAmountMinorJSON(num json.Number) (int64, error) {
-	s := strings.TrimSpace(num.String())
-	if s == "" {
-		return 0, fmt.Errorf("%w: empty numeric value", ErrInvalidAmount)
-	}
-	if strings.ContainsAny(s, ".eE") {
-		return 0, fmt.Errorf("%w: non-integer numeric representation %q", ErrInvalidAmount, s)
+	s := num.String()
+	if !isCanonicalJSONInt(s) {
+		return 0, fmt.Errorf("%w: non-canonical integer representation %q", ErrInvalidAmount, s)
 	}
 	v, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrInvalidAmount, err)
 	}
 	return v, nil
+}
+
+func isCanonicalJSONInt(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s == "0" {
+		return true
+	}
+	start := 0
+	if s[0] == '-' {
+		if len(s) < 2 {
+			return false
+		}
+		start = 1
+	}
+	if s[start] < '1' || s[start] > '9' {
+		return false
+	}
+	for i := start + 1; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // FormatDecimal formats Money as an exact decimal string (e.g. "19.99 USD", "500 JPY", "1.234 KWD")

@@ -208,13 +208,15 @@ func TestRegistryValidateSource(t *testing.T) {
 		t.Fatalf("ValidateSource(unregistered) = %v, want ErrUnknownProvider", err)
 	}
 
-	// Non-object JSON, null, malformed JSON, trailing JSON, and adapter-rejected config fail closed.
+	// Non-object JSON, null, malformed JSON, trailing JSON, invalid UTF-8, NUL escape, and adapter-rejected config fail closed.
 	for _, badCfg := range []json.RawMessage{
 		json.RawMessage(`[]`),
 		json.RawMessage(`null`),
 		json.RawMessage(`"string"`),
 		json.RawMessage(`{invalid}`),
 		json.RawMessage(`{}{}`),
+		json.RawMessage("{\"k\":\"\xff\"}"),
+		json.RawMessage(`{"k":"bad\u0000nul"}`),
 		json.RawMessage(`{"bad_mapping":true}`),
 	} {
 		if err := reg.ValidateSource(ProviderCustomHMAC, badCfg); !errors.Is(err, ErrInvalidSourceConfig) {
@@ -287,52 +289,83 @@ func TestRegistryNormalizeAndValidateEnforcesInvariants(t *testing.T) {
 		t.Fatalf("unexpected NormalizationResult: %+v", res)
 	}
 
-	// 2. Buggy adapter spoofing tenant_id on event or ledger entry is rejected fail-closed.
+	// 2. Invalid NormalizeInput fails fast before invoking adapter.
+	badInput := input
+	badInput.TenantID = uuid.Nil
+	if _, err := reg.NormalizeAndValidate(t.Context(), ProviderStripe, badInput); !errors.Is(err, ErrInvalidPayload) {
+		t.Fatalf("NormalizeAndValidate(nil tenant_id) = %v, want ErrInvalidPayload", err)
+	}
+	badInput = input
+	badInput.RawBody = nil
+	if _, err := reg.NormalizeAndValidate(t.Context(), ProviderStripe, badInput); !errors.Is(err, ErrInvalidPayload) {
+		t.Fatalf("NormalizeAndValidate(empty raw_body) = %v, want ErrInvalidPayload", err)
+	}
+
+	// 3. Buggy adapter contract violations are rejected fail-closed with typed sentinels.
 	spoofCases := []struct {
-		name   string
-		mutate func(*NormalizationResult)
+		name    string
+		mutate  func(*NormalizationResult)
+		wantErr error
 	}{
 		{
-			name: "mismatched event provider",
-			mutate: func(r *NormalizationResult) {
-				r.Event.Provider = ProviderCustomHMAC
-			},
+			name:    "pre-populated canonical event id",
+			mutate:  func(r *NormalizationResult) { r.Event.ID = uuid.Must(uuid.NewV7()) },
+			wantErr: domain.ErrInvalidCanonicalEvent,
 		},
 		{
-			name: "mismatched event tenant_id",
-			mutate: func(r *NormalizationResult) {
-				r.Event.TenantID = uuid.Must(uuid.NewV7())
-			},
+			name:    "mismatched event provider",
+			mutate:  func(r *NormalizationResult) { r.Event.Provider = ProviderCustomHMAC },
+			wantErr: domain.ErrInvalidCanonicalEvent,
 		},
 		{
-			name: "mismatched event environment",
-			mutate: func(r *NormalizationResult) {
-				r.Event.Environment = db.EnvSandbox
-			},
+			name:    "mismatched event tenant_id",
+			mutate:  func(r *NormalizationResult) { r.Event.TenantID = uuid.Must(uuid.NewV7()) },
+			wantErr: domain.ErrInvalidCanonicalEvent,
 		},
 		{
-			name: "mismatched event raw_event_id",
-			mutate: func(r *NormalizationResult) {
-				r.Event.RawEventID = uuid.Must(uuid.NewV7())
-			},
+			name:    "mismatched event environment",
+			mutate:  func(r *NormalizationResult) { r.Event.Environment = db.EnvSandbox },
+			wantErr: domain.ErrInvalidCanonicalEvent,
 		},
 		{
-			name: "mismatched ledger entry tenant_id",
-			mutate: func(r *NormalizationResult) {
-				r.LedgerEntries[0].TenantID = uuid.Must(uuid.NewV7())
-			},
+			name:    "mismatched event raw_event_id",
+			mutate:  func(r *NormalizationResult) { r.Event.RawEventID = uuid.Must(uuid.NewV7()) },
+			wantErr: domain.ErrInvalidCanonicalEvent,
 		},
 		{
-			name: "negative ledger entry amount_minor",
-			mutate: func(r *NormalizationResult) {
-				r.LedgerEntries[0].AmountMinor = -100
-			},
+			name:    "mismatched event raw_event_created_at",
+			mutate:  func(r *NormalizationResult) { r.Event.RawEventCreatedAt = now.Add(time.Second) },
+			wantErr: domain.ErrInvalidCanonicalEvent,
 		},
 		{
-			name: "invalid ledger entry currency",
-			mutate: func(r *NormalizationResult) {
-				r.LedgerEntries[0].Currency = "BAD"
-			},
+			name:    "mismatched event external_event_id",
+			mutate:  func(r *NormalizationResult) { r.Event.ExternalEventID = "evt_spoofed" },
+			wantErr: domain.ErrInvalidCanonicalEvent,
+		},
+		{
+			name:    "pre-populated ledger entry id",
+			mutate:  func(r *NormalizationResult) { r.LedgerEntries[0].ID = uuid.Must(uuid.NewV7()) },
+			wantErr: domain.ErrInvalidLedgerEntry,
+		},
+		{
+			name:    "pre-populated ledger entry canonical_event_id",
+			mutate:  func(r *NormalizationResult) { r.LedgerEntries[0].CanonicalEventID = uuid.Must(uuid.NewV7()) },
+			wantErr: domain.ErrInvalidLedgerEntry,
+		},
+		{
+			name:    "mismatched ledger entry tenant_id",
+			mutate:  func(r *NormalizationResult) { r.LedgerEntries[0].TenantID = uuid.Must(uuid.NewV7()) },
+			wantErr: domain.ErrInvalidLedgerEntry,
+		},
+		{
+			name:    "negative ledger entry amount_minor",
+			mutate:  func(r *NormalizationResult) { r.LedgerEntries[0].AmountMinor = -100 },
+			wantErr: domain.ErrInvalidAmount,
+		},
+		{
+			name:    "invalid ledger entry currency",
+			mutate:  func(r *NormalizationResult) { r.LedgerEntries[0].Currency = "BAD" },
+			wantErr: domain.ErrInvalidCurrency,
 		},
 	}
 
@@ -348,8 +381,8 @@ func TestRegistryNormalizeAndValidateEnforcesInvariants(t *testing.T) {
 					return r, nil
 				},
 			})
-			if _, normErr := badReg.NormalizeAndValidate(t.Context(), ProviderStripe, input); normErr == nil {
-				t.Fatalf("expected error for %s", tc.name)
+			if _, normErr := badReg.NormalizeAndValidate(t.Context(), ProviderStripe, input); !errors.Is(normErr, tc.wantErr) {
+				t.Fatalf("expected %v for %s, got %v", tc.wantErr, tc.name, normErr)
 			}
 		})
 	}

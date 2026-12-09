@@ -1,8 +1,10 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/edward-sf/baas.to/internal/db"
+	"github.com/edward-sf/baas.to/internal/logging"
 )
 
 func TestCurrencyParsingValidationAndMinorUnits(t *testing.T) {
@@ -63,10 +66,13 @@ func TestCurrencyParsingValidationAndMinorUnits(t *testing.T) {
 		}
 	}
 
-	// JSON unmarshaling normalizes valid strings and rejects numbers / invalid codes.
+	// JSON unmarshaling normalizes valid strings and rejects null, numbers, and invalid codes.
 	var c Currency
 	if err := json.Unmarshal([]byte(`"gbp"`), &c); err != nil || c != CurrencyGBP {
 		t.Fatalf("json.Unmarshal(\"gbp\") = (%q, %v), want (GBP, nil)", c, err)
+	}
+	if err := json.Unmarshal([]byte(`null`), &c); !errors.Is(err, ErrInvalidCurrency) {
+		t.Fatalf("json.Unmarshal(null) = %v, want ErrInvalidCurrency", err)
 	}
 	if err := json.Unmarshal([]byte(`840`), &c); !errors.Is(err, ErrInvalidCurrency) {
 		t.Fatalf("json.Unmarshal(840) = %v, want ErrInvalidCurrency", err)
@@ -107,7 +113,7 @@ func TestMoneyArithmeticParsingAndFormatting(t *testing.T) {
 		t.Fatalf("CheckedSub(USD, EUR) = %v, want ErrCurrencyMismatch", err)
 	}
 
-	// Overflow & underflow guards.
+	// Overflow & underflow boundary guards.
 	if _, err := CheckedAddInt64(math.MaxInt64, 1); !errors.Is(err, ErrAmountOverflow) {
 		t.Fatalf("CheckedAddInt64(MaxInt64, 1) = %v, want ErrAmountOverflow", err)
 	}
@@ -119,6 +125,12 @@ func TestMoneyArithmeticParsingAndFormatting(t *testing.T) {
 	}
 	if _, err := CheckedSubInt64(math.MaxInt64, -1); !errors.Is(err, ErrAmountOverflow) {
 		t.Fatalf("CheckedSubInt64(MaxInt64, -1) = %v, want ErrAmountOverflow", err)
+	}
+	if _, err := CheckedSubInt64(0, math.MinInt64); !errors.Is(err, ErrAmountOverflow) {
+		t.Fatalf("CheckedSubInt64(0, MinInt64) = %v, want ErrAmountOverflow", err)
+	}
+	if got, err := CheckedSubInt64(-1, math.MinInt64); err != nil || got != math.MaxInt64 {
+		t.Fatalf("CheckedSubInt64(-1, MinInt64) = (%d, %v), want (MaxInt64, nil)", got, err)
 	}
 
 	// Non-negative validation.
@@ -146,14 +158,19 @@ func TestMoneyArithmeticParsingAndFormatting(t *testing.T) {
 		}
 	}
 
-	// Strict JSON integer parsing rejects floats, scientific notation, and overflow.
+	// Strict RFC 8259 JSON integer parsing rejects floats, scientific notation, leading +, leading zeros, -0, whitespace, and overflow.
 	if v, err := ParseAmountMinorJSON(json.Number("123456")); err != nil || v != 123456 {
 		t.Fatalf("ParseAmountMinorJSON(123456) = (%d, %v), want (123456, nil)", v, err)
+	}
+	if v, err := ParseAmountMinorJSON(json.Number("-42")); err != nil || v != -42 {
+		t.Fatalf("ParseAmountMinorJSON(-42) = (%d, %v), want (-42, nil)", v, err)
 	}
 	if v, err := ParseAmountMinorJSON(json.Number("0")); err != nil || v != 0 {
 		t.Fatalf("ParseAmountMinorJSON(0) = (%d, %v), want (0, nil)", v, err)
 	}
-	for _, badNum := range []json.Number{"", "19.99", "100.0", "1e2", "1E+2", "not-a-num", "999999999999999999999999"} {
+	for _, badNum := range []json.Number{
+		"", " 100 ", "+100", "007", "-0", "19.99", "100.0", "1e2", "1E+2", "not-a-num", "999999999999999999999999",
+	} {
 		if _, err := ParseAmountMinorJSON(badNum); !errors.Is(err, ErrInvalidAmount) {
 			t.Fatalf("ParseAmountMinorJSON(%q) = %v, want ErrInvalidAmount", badNum, err)
 		}
@@ -174,7 +191,15 @@ func TestTransactionStatusMonotonicTransitions(t *testing.T) {
 		{StatusPending, StatusCanceled},
 		{StatusAuthorized, StatusCaptured},
 		{StatusAuthorized, StatusSettled},
+		{StatusAuthorized, StatusFailed},
+		{StatusAuthorized, StatusCanceled},
 		{StatusCaptured, StatusSettled},
+		{StatusCaptured, StatusReversed},
+		// Retryable PaymentIntent: failed attempt -> customer retries -> succeeds/cancels.
+		{StatusFailed, StatusAuthorized},
+		{StatusFailed, StatusCaptured},
+		{StatusFailed, StatusSettled},
+		{StatusFailed, StatusCanceled},
 		{StatusSettled, StatusSettled},
 		{StatusSettled, StatusReversed},
 		{StatusReversed, StatusReversed},
@@ -187,14 +212,18 @@ func TestTransactionStatusMonotonicTransitions(t *testing.T) {
 
 	blocked := [][2]TransactionStatus{
 		{StatusAuthorized, StatusPending},
+		{StatusCaptured, StatusPending},
 		{StatusCaptured, StatusAuthorized},
+		// Captured funds cannot fail or cancel; only settle or reverse.
+		{StatusCaptured, StatusFailed},
+		{StatusCaptured, StatusCanceled},
+		{StatusFailed, StatusPending},
+		{StatusFailed, StatusReversed},
 		{StatusSettled, StatusPending},
 		{StatusSettled, StatusAuthorized},
 		{StatusSettled, StatusCaptured},
 		{StatusSettled, StatusFailed},
 		{StatusSettled, StatusCanceled},
-		{StatusFailed, StatusSettled},
-		{StatusFailed, StatusReversed},
 		{StatusCanceled, StatusSettled},
 		{StatusCanceled, StatusReversed},
 		{StatusReversed, StatusSettled},
@@ -207,15 +236,21 @@ func TestTransactionStatusMonotonicTransitions(t *testing.T) {
 		}
 	}
 
-	if !StatusSettled.IsTerminal() || !StatusReversed.IsTerminal() || !StatusFailed.IsTerminal() || !StatusCanceled.IsTerminal() {
-		t.Fatal("expected settled/reversed/failed/canceled to be terminal")
+	if !StatusSettled.IsTerminal() || !StatusReversed.IsTerminal() || !StatusCanceled.IsTerminal() {
+		t.Fatal("expected settled/canceled/reversed to be terminal")
 	}
-	if StatusPending.IsTerminal() || StatusAuthorized.IsTerminal() || StatusCaptured.IsTerminal() {
-		t.Fatal("expected pending/authorized/captured to be non-terminal")
+	if StatusPending.IsTerminal() || StatusAuthorized.IsTerminal() || StatusCaptured.IsTerminal() || StatusFailed.IsTerminal() {
+		t.Fatal("expected pending/authorized/captured/failed to be non-terminal")
+	}
+	if !StatusCanceled.IsAbsorbing() || !StatusReversed.IsAbsorbing() {
+		t.Fatal("expected canceled/reversed to be absorbing")
+	}
+	if StatusSettled.IsAbsorbing() || StatusFailed.IsAbsorbing() {
+		t.Fatal("expected settled and failed to be non-absorbing")
 	}
 }
 
-func TestCanonicalEventAndLedgerEntryValidation(t *testing.T) {
+func TestCanonicalEventAndLedgerEntryValidationAndLogRedaction(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now().UTC()
@@ -237,8 +272,8 @@ func TestCanonicalEventAndLedgerEntryValidation(t *testing.T) {
 		EventType:         EventPaymentSucceeded,
 		ExternalObjectID:  "pi_synthetic_001",
 		OccurredAt:        now,
-		Data:              json.RawMessage(`{"amount_minor":1999,"currency":"USD"}`),
-		Metadata:          json.RawMessage(`{"source":"synthetic"}`),
+		Data:              json.RawMessage(`{"amount_minor":1999,"currency":"USD","customer_email":"synthetic_pii@example.test"}`),
+		Metadata:          json.RawMessage(`{"note":"synthetic_secret_meta"}`),
 	}
 	if err := validEvent.ValidateNormalized(); err != nil {
 		t.Fatalf("validEvent.ValidateNormalized() error = %v", err)
@@ -251,21 +286,36 @@ func TestCanonicalEventAndLedgerEntryValidation(t *testing.T) {
 		t.Fatalf("validEvent.Validate() error = %v", err)
 	}
 
+	// Literal escaped backslash + u0000 (`\\u0000`) is valid JSONB text, whereas actual `\u0000` is rejected.
+	escapedBackslash := validEvent
+	escapedBackslash.Data = json.RawMessage(`{"literal":"\\u0000"}`)
+	if err := escapedBackslash.ValidateNormalized(); err != nil {
+		t.Fatalf("escaped backslash \\\\u0000 should be valid JSONB, got %v", err)
+	}
+
 	// Invalid CanonicalEvent cases.
-	badEvent := validEvent
-	badEvent.EventType = "SingleSegment"
-	if err := badEvent.ValidateNormalized(); !errors.Is(err, ErrInvalidEventType) {
-		t.Fatalf("bad EventType error = %v, want ErrInvalidEventType", err)
+	badEventCases := []struct {
+		name    string
+		mutate  func(*CanonicalEvent)
+		wantErr error
+	}{
+		{name: "single segment event type", mutate: func(e *CanonicalEvent) { e.EventType = "SingleSegment" }, wantErr: ErrInvalidEventType},
+		{name: "non-object data", mutate: func(e *CanonicalEvent) { e.Data = json.RawMessage(`[1,2,3]`) }, wantErr: ErrInvalidCanonicalEvent},
+		{name: "null data", mutate: func(e *CanonicalEvent) { e.Data = json.RawMessage(`null`) }, wantErr: ErrInvalidCanonicalEvent},
+		{name: "trailing JSON in data", mutate: func(e *CanonicalEvent) { e.Data = json.RawMessage(`{}{}`) }, wantErr: ErrInvalidCanonicalEvent},
+		{name: "invalid UTF-8 in data", mutate: func(e *CanonicalEvent) { e.Data = json.RawMessage("{\"k\":\"\xff\"}") }, wantErr: ErrInvalidCanonicalEvent},
+		{name: "unicode NUL in data", mutate: func(e *CanonicalEvent) { e.Data = json.RawMessage(`{"k":"bad\u0000nul"}`) }, wantErr: ErrInvalidCanonicalEvent},
+		{name: "control char external_event_id", mutate: func(e *CanonicalEvent) { e.ExternalEventID = "bad\nctrl" }, wantErr: ErrInvalidCanonicalEvent},
+		{name: "whitespace-only external_event_id", mutate: func(e *CanonicalEvent) { e.ExternalEventID = "   " }, wantErr: ErrInvalidCanonicalEvent},
+		{name: "padded external_object_id", mutate: func(e *CanonicalEvent) { e.ExternalObjectID = " pi_123 " }, wantErr: ErrInvalidCanonicalEvent},
+		{name: "control char provider_event_type", mutate: func(e *CanonicalEvent) { e.ProviderEventType = "bad\r\ntype" }, wantErr: ErrInvalidCanonicalEvent},
 	}
-	badEvent = validEvent
-	badEvent.Data = json.RawMessage(`[1,2,3]`)
-	if err := badEvent.ValidateNormalized(); !errors.Is(err, ErrInvalidCanonicalEvent) {
-		t.Fatalf("non-object Data error = %v, want ErrInvalidCanonicalEvent", err)
-	}
-	badEvent = validEvent
-	badEvent.ExternalEventID = "bad\nctrl"
-	if err := badEvent.ValidateNormalized(); !errors.Is(err, ErrInvalidCanonicalEvent) {
-		t.Fatalf("control-char ExternalEventID error = %v, want ErrInvalidCanonicalEvent", err)
+	for _, tc := range badEventCases {
+		bad := validEvent
+		tc.mutate(&bad)
+		if err := bad.ValidateNormalized(); !errors.Is(err, tc.wantErr) {
+			t.Fatalf("%s: ValidateNormalized() = %v, want %v", tc.name, err, tc.wantErr)
+		}
 	}
 
 	// Valid LedgerEntry.
@@ -280,6 +330,7 @@ func TestCanonicalEventAndLedgerEntryValidation(t *testing.T) {
 		Currency:         CurrencyUSD,
 		Status:           StatusSettled,
 		OccurredAt:       now,
+		Metadata:         json.RawMessage(`{"card_holder":"synthetic_ledger_pii"}`),
 	}
 	if err := validEntry.ValidateNormalized(); err != nil {
 		t.Fatalf("validEntry.ValidateNormalized() error = %v", err)
@@ -296,7 +347,21 @@ func TestCanonicalEventAndLedgerEntryValidation(t *testing.T) {
 		t.Fatalf("validEntry.Money() = %+v, want 1999 USD", m)
 	}
 
-	// Invalid LedgerEntry cases: negative amount, bad currency, bad entry type, bad direction, bad status, oversized ID.
+	// slog.LogValuer redacts Data and Metadata payloads on both CanonicalEvent and LedgerEntry.
+	var logBuf bytes.Buffer
+	logger, err := logging.New(&logBuf, "info", "json")
+	if err != nil {
+		t.Fatalf("logging.New() error = %v", err)
+	}
+	logger.Info("domain structs", slog.Any("event", validEvent), slog.Any("entry", validEntry))
+	logged := logBuf.String()
+	for _, secret := range []string{"synthetic_pii@example.test", "synthetic_secret_meta", "synthetic_ledger_pii"} {
+		if strings.Contains(logged, secret) {
+			t.Fatalf("structured log leaked sensitive payload %q: %s", secret, logged)
+		}
+	}
+
+	// Invalid LedgerEntry cases.
 	badEntry := validEntry
 	badEntry.AmountMinor = -50
 	if err := badEntry.ValidateNormalized(); !errors.Is(err, ErrInvalidAmount) {
@@ -326,5 +391,10 @@ func TestCanonicalEventAndLedgerEntryValidation(t *testing.T) {
 	badEntry.ExternalObjectID = strings.Repeat("x", MaxExternalIDLength+1)
 	if err := badEntry.ValidateNormalized(); !errors.Is(err, ErrInvalidLedgerEntry) {
 		t.Fatalf("oversized ExternalObjectID error = %v, want ErrInvalidLedgerEntry", err)
+	}
+	badEntry = validEntry
+	badEntry.Metadata = json.RawMessage(`{"k":"bad\u0000nul"}`)
+	if err := badEntry.ValidateNormalized(); !errors.Is(err, ErrInvalidLedgerEntry) {
+		t.Fatalf("NUL metadata error = %v, want ErrInvalidLedgerEntry", err)
 	}
 }
