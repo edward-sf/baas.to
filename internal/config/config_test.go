@@ -44,6 +44,7 @@ func TestSecretRedaction(t *testing.T) {
 	cfg := Defaults()
 	cfg.DatabaseURL = secret
 	cfg.MigratorDatabaseURL = Secret("postgres://baas_migrator:synthetic_migrator_secret@localhost:5432/baas")
+	cfg.EncryptionKey = Secret("synthetic_encryption_key_do_not_log")
 	cfg.RedisURL = Secret("redis://:synthetic_redis_secret@localhost:6379/0")
 
 	var structJSONBuf bytes.Buffer
@@ -82,17 +83,21 @@ func TestLoadFromLookup(t *testing.T) {
 	t.Parallel()
 
 	env := map[string]string{
-		"BAAS_HTTP_ADDR":             "127.0.0.1:9090",
-		"BAAS_LOG_LEVEL":             "DEBUG",
-		"BAAS_LOG_FORMAT":            "TEXT",
-		"BAAS_DATABASE_URL":          "postgres://baas_app:dev@127.0.0.1:5432/baas",
-		"BAAS_DB_SIMPLE_PROTOCOL":    "true",
-		"BAAS_DB_MAX_CONNS":          "30",
-		"BAAS_DB_MIN_CONNS":          "5",
-		"BAAS_RIVER_SCHEMA":          "river_custom",
-		"BAAS_RIVER_POLL_ONLY":       "true",
-		"BAAS_HTTP_READ_TIMEOUT":     "20s",
-		"BAAS_MAX_INGEST_BODY_BYTES": "2097152",
+		"BAAS_HTTP_ADDR":               "127.0.0.1:9090",
+		"BAAS_LOG_LEVEL":               "DEBUG",
+		"BAAS_LOG_FORMAT":              "TEXT",
+		"BAAS_DATABASE_URL":            "postgres://baas_app:dev@127.0.0.1:5432/baas",
+		"BAAS_DB_SIMPLE_PROTOCOL":      "true",
+		"BAAS_DB_MAX_CONNS":            "30",
+		"BAAS_DB_MIN_CONNS":            "5",
+		"BAAS_RIVER_SCHEMA":            "river_custom",
+		"BAAS_RIVER_POLL_ONLY":         "true",
+		"BAAS_HTTP_READ_TIMEOUT":       "20s",
+		"BAAS_MAX_INGEST_BODY_BYTES":   "2097152",
+		"BAAS_ENCRYPTION_KEY":          "synthetic_key_value",
+		"BAAS_ENCRYPTION_KEY_VERSION":  "2",
+		"BAAS_SOURCE_CACHE_TTL":        "90s",
+		"BAAS_SOURCE_REFRESH_COOLDOWN": "10s",
 	}
 
 	cfg, err := Load(func(k string) (string, bool) {
@@ -123,6 +128,12 @@ func TestLoadFromLookup(t *testing.T) {
 	}
 	if cfg.MaxIngestBodyBytes != 2097152 {
 		t.Errorf("MaxIngestBodyBytes = %d, want 2097152", cfg.MaxIngestBodyBytes)
+	}
+	if cfg.EncryptionKey.Value() != "synthetic_key_value" || cfg.EncryptionKeyVersion != 2 {
+		t.Errorf("encryption config = (empty=%v, version=%d), want (false, 2)", cfg.EncryptionKey.IsEmpty(), cfg.EncryptionKeyVersion)
+	}
+	if cfg.SourceCacheTTL != 90*time.Second || cfg.SourceRefreshCooldown != 10*time.Second {
+		t.Errorf("cache durations = (%v, %v), want (90s, 10s)", cfg.SourceCacheTTL, cfg.SourceRefreshCooldown)
 	}
 }
 
@@ -164,6 +175,18 @@ func TestLoadValidationErrors(t *testing.T) {
 		{
 			name: "uppercase river schema",
 			env:  map[string]string{"BAAS_RIVER_SCHEMA": "River"},
+		},
+		{
+			name: "non-positive encryption key version",
+			env:  map[string]string{"BAAS_ENCRYPTION_KEY_VERSION": "0"},
+		},
+		{
+			name: "non-positive source cache ttl",
+			env:  map[string]string{"BAAS_SOURCE_CACHE_TTL": "0s"},
+		},
+		{
+			name: "negative source refresh cooldown",
+			env:  map[string]string{"BAAS_SOURCE_REFRESH_COOLDOWN": "-1s"},
 		},
 	}
 

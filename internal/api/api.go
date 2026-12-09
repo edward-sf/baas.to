@@ -41,8 +41,10 @@ func (f ReadinessCheckFunc) Ready(ctx context.Context) error {
 
 // Options configures the HTTP API server.
 type Options struct {
-	Logger    *slog.Logger
-	Readiness ReadinessChecker
+	Logger             *slog.Logger
+	Readiness          ReadinessChecker
+	Ingester           Ingester
+	MaxIngestBodyBytes int64
 }
 
 // Server wraps the chi router and Huma OpenAPI 3.1 instance.
@@ -88,6 +90,7 @@ func New(opts Options) *Server {
 	}
 
 	s.registerSystemRoutes(opts.Readiness)
+	s.registerIngestRoute(opts.Ingester, opts.MaxIngestBodyBytes)
 
 	return s
 }

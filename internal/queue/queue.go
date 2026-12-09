@@ -45,10 +45,11 @@ func (NoopWorker) Work(_ context.Context, _ *river.Job[NoopJobArgs]) error {
 }
 
 // NewDefaultWorkers builds a River Workers bundle pre-populated with baseline
-// system workers so River clients always satisfy non-empty bundle validation.
+// system and ingestion workers so River clients always satisfy non-empty bundle validation.
 func NewDefaultWorkers() *river.Workers {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, NoopWorker{})
+	river.AddWorker(workers, NormalizeRawEventWorker{})
 	return workers
 }
 

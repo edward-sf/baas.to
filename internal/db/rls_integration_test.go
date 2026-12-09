@@ -396,9 +396,12 @@ func TestRLSIntegration_FailClosedCrossTenantAndCrossEnv(t *testing.T) {
 			t.Fatalf("Tenant A (live) own event = (%+v, %v)", gotEvent, qErr)
 		}
 
-		// Cross-tenant mutation attempt must affect 0 rows.
+		// Cross-tenant mutation attempts must affect 0 rows.
 		if _, qErr := q.RevokeAPIKey(txCtx, keyBLive); !errors.Is(qErr, pgx.ErrNoRows) {
 			t.Fatalf("Tenant A revoked Tenant B key: err=%v, want ErrNoRows", qErr)
+		}
+		if _, qErr := q.ClearSecondarySourceSecret(txCtx, sourceBLive); !errors.Is(qErr, pgx.ErrNoRows) {
+			t.Fatalf("Tenant A cleared Tenant B secondary source secret: err=%v, want ErrNoRows", qErr)
 		}
 		return nil
 	}); txErr != nil {
@@ -661,6 +664,7 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 	pastTime := time.Now().UTC().Add(-1 * time.Hour)
 
 	pausedSourceID := mustNewID(t)
+	disabledSourceID := mustNewID(t)
 	tc := db.TenantContext{TenantID: tenantID, Environment: db.EnvLive}
 	if txErr := db.WithTenantTx(ctx, pools.app, tc, func(txCtx context.Context, tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
@@ -674,7 +678,7 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 			return fmt.Errorf("rotate source secrets: %w", rotErr)
 		}
 
-		// Create a paused source to verify resolve_source_context excludes inactive sources.
+		// Create a paused source (returned for 503 Retry-After) and a disabled source (hidden / 404).
 		if _, pausedErr := q.CreateSource(txCtx, sqlcgen.CreateSourceParams{
 			ID:                      pausedSourceID,
 			TenantID:                tenantID,
@@ -688,6 +692,21 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 			Config:                  []byte(`{}`),
 		}); pausedErr != nil {
 			return fmt.Errorf("create paused source: %w", pausedErr)
+		}
+
+		if _, disabledErr := q.CreateSource(txCtx, sqlcgen.CreateSourceParams{
+			ID:                      disabledSourceID,
+			TenantID:                tenantID,
+			Environment:             string(db.EnvLive),
+			Name:                    "Disabled Source",
+			Provider:                "stripe",
+			Status:                  "disabled",
+			SigningSecretCiphertext: []byte("synthetic_disabled_ciphertext"),
+			KeyVersion:              1,
+			ReplayWindowSeconds:     300,
+			Config:                  []byte(`{}`),
+		}); disabledErr != nil {
+			return fmt.Errorf("create disabled source: %w", disabledErr)
 		}
 
 		if _, activeErr := q.CreateAPIKey(txCtx, sqlcgen.CreateAPIKeyParams{
@@ -764,12 +783,16 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 		t.Fatal("rotated primary/secondary ciphertexts did not match expected values")
 	}
 
-	// Unknown and paused sources return ErrNoRows.
+	// Unknown and disabled sources return ErrNoRows; paused source returns status="paused" for 503 Retry-After.
 	if _, missingErr := db.ResolveSourceContext(ctx, simplePool, mustNewID(t)); !errors.Is(missingErr, pgx.ErrNoRows) {
 		t.Fatalf("unknown source ResolveSourceContext err = %v, want ErrNoRows", missingErr)
 	}
-	if _, pausedErr := db.ResolveSourceContext(ctx, simplePool, pausedSourceID); !errors.Is(pausedErr, pgx.ErrNoRows) {
-		t.Fatalf("paused source ResolveSourceContext err = %v, want ErrNoRows", pausedErr)
+	if _, disabledErr := db.ResolveSourceContext(ctx, simplePool, disabledSourceID); !errors.Is(disabledErr, pgx.ErrNoRows) {
+		t.Fatalf("disabled source ResolveSourceContext err = %v, want ErrNoRows", disabledErr)
+	}
+	pausedResolved, pausedErr := db.ResolveSourceContext(ctx, simplePool, pausedSourceID)
+	if pausedErr != nil || pausedResolved.Status != "paused" {
+		t.Fatalf("paused source ResolveSourceContext = (%s, %v), want status=paused", pausedResolved, pausedErr)
 	}
 
 	// 2. AuthenticateAPIKey by unique prefix returns salt + hash for constant-time Go verification.
@@ -800,8 +823,8 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 		if listErr != nil {
 			return listErr
 		}
-		if len(sources) != 2 {
-			t.Fatalf("ListSources over SimpleProtocol len = %d, want 2", len(sources))
+		if len(sources) != 3 {
+			t.Fatalf("ListSources over SimpleProtocol len = %d, want 3", len(sources))
 		}
 		return nil
 	}); txErr != nil {

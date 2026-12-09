@@ -107,6 +107,48 @@
         ],
         "type": "object"
       },
+      "IngestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/IngestResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "external_event_id": {
+            "description": "Provider-supplied idempotency event identifier.",
+            "type": "string"
+          },
+          "raw_event_id": {
+            "description": "Persisted UUIDv7 raw_events identifier (present on 202 Accepted).",
+            "format": "uuid",
+            "type": "string"
+          },
+          "source_id": {
+            "description": "Source UUID that received the webhook.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "description": "Ingestion outcome (accepted for new events, duplicate for idempotent replays).",
+            "enum": [
+              "accepted",
+              "duplicate"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "source_id",
+          "external_event_id"
+        ],
+        "type": "object"
+      },
       "ReadyOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -202,6 +244,163 @@
         "summary": "Readiness probe",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/v1/ingest/{source_id}": {
+      "post": {
+        "description": "Verifies exact raw wire bytes with constant-time HMAC signature and replay-window validation, then atomically persists raw_event_dedup, append-only raw_events, and a River normalization job in a single Postgres transaction.",
+        "operationId": "ingest-webhook",
+        "parameters": [
+          {
+            "description": "Webhook source UUID.",
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Stripe webhook signature header (t=\u003cunix\u003e,v1=\u003chex\u003e) for stripe sources.",
+            "in": "header",
+            "name": "Stripe-Signature",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "HMAC-SHA256 hex signature (optionally prefixed with sha256=) for custom_hmac sources.",
+            "in": "header",
+            "name": "X-Webhook-Signature",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Unix seconds or RFC3339 timestamp for custom_hmac replay-window validation.",
+            "in": "header",
+            "name": "X-Webhook-Timestamp",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Raw signed JSON webhook payload verified over exact wire bytes.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestResult"
+                }
+              }
+            },
+            "description": "Duplicate webhook acknowledged idempotently without re-enqueuing."
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestResult"
+                }
+              }
+            },
+            "description": "Webhook verified and durably queued in a single transaction."
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Malformed source_id, invalid JSON body, or missing/oversized external event ID."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Missing, invalid, or expired webhook signature/timestamp."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Webhook source not found, disabled, or tenant suspended."
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Webhook payload exceeds maximum allowed size."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Configured source provider is not supported."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unexpected server or persistence failure."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Webhook source is temporarily paused (Retry-After set) or ingestion service unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Suggested retry delay in seconds when a webhook source is temporarily paused.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Ingest provider webhook",
+        "tags": [
+          "ingestion"
         ]
       }
     }
