@@ -77,6 +77,8 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			<-sigCtx.Done()
+			// Restore default signal handlers immediately so a second signal force-exits a stuck drain.
+			stop()
 			logger.Info("stopping baas worker")
 
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), cfg.ShutdownTimeout)

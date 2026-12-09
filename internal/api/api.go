@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/edward-sf/baas.to/internal/config"
 	"github.com/edward-sf/baas.to/internal/logging"
@@ -25,7 +23,7 @@ const (
 	APIVersion = "0.1.0"
 )
 
-// ReadinessChecker verifies whether backend dependencies (e.g., PostgreSQL)
+// ReadinessChecker verifies whether backend dependencies (e.g., PostgreSQL, optional Valkey/Redis)
 // are ready to serve traffic.
 type ReadinessChecker interface {
 	Ready(ctx context.Context) error
@@ -75,9 +73,7 @@ func New(opts Options) *Server {
 	}
 
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(requestLoggerMiddleware(logger))
-	r.Use(middleware.Recoverer)
+	r.Use(requestContextAndLoggingMiddleware(logger))
 
 	humaCfg := huma.DefaultConfig(APITitle, APIVersion)
 	humaCfg.Info.Description = "Open-source financial webhook hub with zero-drop Postgres ingestion, canonical ledger recording, and SSRF-safe fan-out routing."
@@ -114,8 +110,9 @@ func (s *Server) registerSystemRoutes(readiness ReadinessChecker) {
 		Method:      http.MethodGet,
 		Path:        "/readyz",
 		Summary:     "Readiness probe",
-		Description: "Verifies connectivity to required dependencies before accepting traffic.",
+		Description: "Verifies connectivity to required dependencies (PostgreSQL and optional Valkey/Redis) before accepting traffic.",
 		Tags:        []string{"system"},
+		Errors:      []int{http.StatusServiceUnavailable},
 	}, func(ctx context.Context, _ *struct{}) (*ReadyOutput, error) {
 		if readiness == nil {
 			logging.FromContext(ctx).Warn("readiness check failed: dependencies not configured")
@@ -151,35 +148,5 @@ func NewHTTPServer(addr string, handler http.Handler, cfg config.Config) *http.S
 		ReadTimeout:       cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
-	}
-}
-
-func requestLoggerMiddleware(base *slog.Logger) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			start := time.Now()
-			reqID := middleware.GetReqID(r.Context())
-			reqLogger := base.With(slog.String("request_id", reqID))
-
-			ctx := logging.WithRequestID(r.Context(), reqID)
-			ctx = logging.WithLogger(ctx, reqLogger)
-
-			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-			next.ServeHTTP(ww, r.WithContext(ctx))
-
-			status := ww.Status()
-			if status == 0 {
-				status = http.StatusOK
-			}
-
-			// Never log raw bodies, Authorization headers, or webhook signatures.
-			reqLogger.Info("http request completed",
-				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", status),
-				slog.Int("bytes", ww.BytesWritten()),
-				slog.Duration("duration", time.Since(start)),
-			)
-		})
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/edward-sf/baas.to/internal/crypto"
 	"github.com/edward-sf/baas.to/internal/db"
 	"github.com/edward-sf/baas.to/internal/ingest"
+	"github.com/edward-sf/baas.to/internal/probe"
 	"github.com/edward-sf/baas.to/internal/queue"
 )
 
@@ -87,17 +88,39 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 						return fmt.Errorf("init ingestion service: %w", err)
 					}
 				} else {
-					logger.Warn("BAAS_ENCRYPTION_KEY is unset; POST /v1/ingest/{source_id} will return 503 until configured")
+					logger.Warn("BAAS_ENCRYPTION_KEY is unset; POST /v1/ingest/{source_id} and /readyz will return 503 until configured")
 				}
 
-				readiness = api.ReadinessCheckFunc(func(checkCtx context.Context) error {
-					if ingester == nil {
-						return errors.New("webhook ingestion encryption key (BAAS_ENCRYPTION_KEY) is not configured")
+				checks := []probe.NamedCheck{
+					{
+						Name: "ingestion",
+						Check: func(_ context.Context) error {
+							if ingester == nil {
+								return errors.New("BAAS_ENCRYPTION_KEY is not configured")
+							}
+							return nil
+						},
+					},
+					{
+						Name: "postgres",
+						Check: func(checkCtx context.Context) error {
+							return pool.Ping(checkCtx)
+						},
+					},
+				}
+
+				if !cfg.RedisURL.IsEmpty() {
+					redisChecker, redisErr := probe.NewRedisChecker(cfg.RedisURL, readinessPingTimeout)
+					if redisErr != nil {
+						return fmt.Errorf("init redis readiness probe: %w", redisErr)
 					}
-					pingCtx, cancel := context.WithTimeout(checkCtx, readinessPingTimeout)
-					defer cancel()
-					return pool.Ping(pingCtx)
-				})
+					checks = append(checks, probe.NamedCheck{
+						Name:  "redis",
+						Check: redisChecker.Ready,
+					})
+				}
+
+				readiness = probe.NewCompositeChecker(readinessPingTimeout, checks...)
 			}
 
 			apiServer := api.New(api.Options{
@@ -115,6 +138,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 					slog.String("version", buildinfo.Version),
 					slog.Bool("db_configured", pool != nil),
 					slog.Bool("ingest_enabled", ingester != nil),
+					slog.Bool("redis_configured", !cfg.RedisURL.IsEmpty()),
 				)
 				if serveErr := httpServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 					errCh <- serveErr
@@ -127,12 +151,20 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 			case serveErr := <-errCh:
 				return serveErr
 			case <-ctx.Done():
+				// Restore default signal handlers immediately so a second signal force-exits a stuck drain.
+				stop()
 				logger.Info("shutting down baas HTTP server")
 				shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 				defer cancel()
 
-				if err := httpServer.Shutdown(shutdownCtx); err != nil {
-					return fmt.Errorf("shutdown http server: %w", err)
+				if shutdownErr := httpServer.Shutdown(shutdownCtx); shutdownErr != nil {
+					if closeErr := httpServer.Close(); closeErr != nil {
+						logger.Warn("force-close http server failed", slog.String("error", closeErr.Error()))
+					}
+					if serveErr := <-errCh; serveErr != nil {
+						logger.Warn("http server returned error after force close", slog.String("error", serveErr.Error()))
+					}
+					return fmt.Errorf("shutdown http server: %w", shutdownErr)
 				}
 				return <-errCh
 			}
