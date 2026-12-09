@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/edward-sf/baas.to/db/migrations"
 	"github.com/edward-sf/baas.to/internal/db"
 )
 
@@ -21,7 +23,7 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 		Short: "Run PostgreSQL goose and River schema migrations using baas_migrator",
 	}
 
-	migrateCmd.PersistentFlags().StringVar(&migrationsDir, "dir", "db/migrations", "Directory containing goose SQL migrations")
+	migrateCmd.PersistentFlags().StringVar(&migrationsDir, "dir", "", "Optional directory overriding embedded goose SQL migrations")
 
 	upCmd := &cobra.Command{
 		Use:   "up",
@@ -34,8 +36,9 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 			if cfg.MigratorDatabaseURL.IsEmpty() {
 				return errors.New("BAAS_MIGRATOR_DATABASE_URL is required to run migrations as baas_migrator")
 			}
-			if dirErr := validateMigrationsDir(migrationsDir); dirErr != nil {
-				return dirErr
+			migrationsFS, sourceLabel, err := resolveMigrationsFS(migrationsDir)
+			if err != nil {
+				return err
 			}
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -53,7 +56,7 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 			defer pool.Close()
 
 			if err := db.MigrateUp(ctx, pool, db.MigrateOptions{
-				MigrationsFS: os.DirFS(migrationsDir),
+				MigrationsFS: migrationsFS,
 				RiverSchema:  cfg.RiverSchema,
 				Logger:       logger,
 			}); err != nil {
@@ -61,7 +64,7 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			logger.Info("database migrations applied",
-				slog.String("migrations_dir", migrationsDir),
+				slog.String("migrations_source", sourceLabel),
 				slog.String("river_schema", cfg.RiverSchema),
 			)
 			return nil
@@ -79,8 +82,9 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 			if cfg.MigratorDatabaseURL.IsEmpty() {
 				return errors.New("BAAS_MIGRATOR_DATABASE_URL is required to roll back migrations as baas_migrator")
 			}
-			if dirErr := validateMigrationsDir(migrationsDir); dirErr != nil {
-				return dirErr
+			migrationsFS, sourceLabel, err := resolveMigrationsFS(migrationsDir)
+			if err != nil {
+				return err
 			}
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -97,17 +101,27 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			defer pool.Close()
 
-			if err := db.MigrateDown(ctx, pool, os.DirFS(migrationsDir)); err != nil {
+			if err := db.MigrateDown(ctx, pool, migrationsFS); err != nil {
 				return err
 			}
 
-			logger.Info("rolled back latest goose migration", slog.String("migrations_dir", migrationsDir))
+			logger.Info("rolled back latest goose migration", slog.String("migrations_source", sourceLabel))
 			return nil
 		},
 	}
 
 	migrateCmd.AddCommand(upCmd, downCmd)
 	return migrateCmd
+}
+
+func resolveMigrationsFS(dir string) (fs.FS, string, error) {
+	if dir == "" {
+		return migrations.FS, "embedded", nil
+	}
+	if err := validateMigrationsDir(dir); err != nil {
+		return nil, "", err
+	}
+	return os.DirFS(dir), dir, nil
 }
 
 func validateMigrationsDir(dir string) error {

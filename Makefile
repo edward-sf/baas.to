@@ -10,7 +10,7 @@ LDFLAGS := -s -w \
 
 OPENAPI_FILE := api/openapi.json
 
-.PHONY: help build run-serve run-worker lint fmt fmt-check test test-race sqlc migrate-up migrate-down openapi openapi-check gitleaks dev-up dev-up-cache dev-down clean
+.PHONY: help build run-serve run-worker lint fmt fmt-check test test-race test-rls sqlc sqlc-check migrate-up migrate-down openapi openapi-check gitleaks dev-up dev-up-cache dev-down clean
 
 help: ## Show available make targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -40,8 +40,17 @@ test: ## Run Go unit tests
 test-race: ## Run Go tests with the race detector enabled
 	go test -race -count=1 ./...
 
+test-rls: ## Run Postgres RLS integration tests as baas_app (requires local Postgres)
+	BAAS_REQUIRE_DB_TESTS=1 \
+	BAAS_TEST_MIGRATOR_DATABASE_URL=$${BAAS_TEST_MIGRATOR_DATABASE_URL:-postgres://baas_migrator:baas_migrator_dev@127.0.0.1:5432/baas?sslmode=disable} \
+	BAAS_TEST_APP_DATABASE_URL=$${BAAS_TEST_APP_DATABASE_URL:-postgres://baas_app:baas_app_dev@127.0.0.1:5432/baas?sslmode=disable} \
+	go test -race -count=1 -v ./internal/db -run TestRLSIntegration
+
 sqlc: ## Regenerate type-safe Go code from db/queries via sqlc
 	sqlc generate
+
+sqlc-check: ## Verify generated sqlc code matches db/migrations and db/queries
+	sqlc diff --no-remote
 
 migrate-up: ## Apply goose and River database migrations (requires BAAS_MIGRATOR_DATABASE_URL)
 	go run ./cmd/baas migrate up
