@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+const txRollbackTimeout = 5 * time.Second
 
 // Environment represents a strict tenant isolation environment.
 type Environment string
@@ -101,7 +104,9 @@ func WithTenantTx(ctx context.Context, pool *pgxpool.Pool, tc TenantContext, fn 
 		return fmt.Errorf("begin tenant transaction: %w", err)
 	}
 	defer func() {
-		if rbErr := tx.Rollback(ctx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) && retErr == nil {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), txRollbackTimeout)
+		defer cancel()
+		if rbErr := tx.Rollback(rbCtx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) && retErr == nil {
 			retErr = fmt.Errorf("rollback tenant transaction: %w", rbErr)
 		}
 	}()

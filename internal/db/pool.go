@@ -72,11 +72,11 @@ func ParsePoolConfig(cfg PoolConfig) (*pgxpool.Config, error) {
 	if cfg.HealthCheckPeriod > 0 {
 		poolCfg.HealthCheckPeriod = cfg.HealthCheckPeriod
 	}
-	connectTimeout := cfg.ConnectTimeout
-	if connectTimeout == 0 {
-		connectTimeout = DefaultConnectTimeout
+	if cfg.ConnectTimeout > 0 {
+		poolCfg.ConnConfig.ConnectTimeout = cfg.ConnectTimeout
+	} else if poolCfg.ConnConfig.ConnectTimeout <= 0 {
+		poolCfg.ConnConfig.ConnectTimeout = DefaultConnectTimeout
 	}
-	poolCfg.ConnConfig.ConnectTimeout = connectTimeout
 
 	return poolCfg, nil
 }

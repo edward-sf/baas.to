@@ -117,9 +117,7 @@ SELECT
   name,
   provider,
   status,
-  signing_secret_ciphertext,
   key_version,
-  secondary_secret_ciphertext,
   secondary_key_version,
   secret_rotated_at,
   replay_window_seconds,
@@ -130,9 +128,25 @@ FROM public.sources
 WHERE id = $1
 `
 
-func (q *Queries) GetSourceByID(ctx context.Context, id uuid.UUID) (Source, error) {
+type GetSourceByIDRow struct {
+	ID                  uuid.UUID  `json:"id"`
+	TenantID            uuid.UUID  `json:"tenant_id"`
+	Environment         string     `json:"environment"`
+	Name                string     `json:"name"`
+	Provider            string     `json:"provider"`
+	Status              string     `json:"status"`
+	KeyVersion          int32      `json:"key_version"`
+	SecondaryKeyVersion *int32     `json:"secondary_key_version"`
+	SecretRotatedAt     *time.Time `json:"secret_rotated_at"`
+	ReplayWindowSeconds int32      `json:"replay_window_seconds"`
+	Config              []byte     `json:"config"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+}
+
+func (q *Queries) GetSourceByID(ctx context.Context, id uuid.UUID) (GetSourceByIDRow, error) {
 	row := q.db.QueryRow(ctx, getSourceByID, id)
-	var i Source
+	var i GetSourceByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantID,
@@ -140,9 +154,7 @@ func (q *Queries) GetSourceByID(ctx context.Context, id uuid.UUID) (Source, erro
 		&i.Name,
 		&i.Provider,
 		&i.Status,
-		&i.SigningSecretCiphertext,
 		&i.KeyVersion,
-		&i.SecondarySecretCiphertext,
 		&i.SecondaryKeyVersion,
 		&i.SecretRotatedAt,
 		&i.ReplayWindowSeconds,

@@ -17,7 +17,7 @@ type Querier interface {
 	GetAPIKeyByID(ctx context.Context, id uuid.UUID) (GetAPIKeyByIDRow, error)
 	GetRawEventByID(ctx context.Context, id uuid.UUID) (RawEvent, error)
 	GetRawEventDedup(ctx context.Context, arg GetRawEventDedupParams) (RawEventDedup, error)
-	GetSourceByID(ctx context.Context, id uuid.UUID) (Source, error)
+	GetSourceByID(ctx context.Context, id uuid.UUID) (GetSourceByIDRow, error)
 	GetTenantByID(ctx context.Context, id uuid.UUID) (Tenant, error)
 	InsertRawEvent(ctx context.Context, arg InsertRawEventParams) (InsertRawEventRow, error)
 	InsertRawEventDedup(ctx context.Context, arg InsertRawEventDedupParams) (InsertRawEventDedupRow, error)

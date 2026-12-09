@@ -47,10 +47,17 @@ test-rls: ## Run Postgres RLS integration tests as baas_app (requires local Post
 	go test -race -count=1 -v ./internal/db -run TestRLSIntegration
 
 sqlc: ## Regenerate type-safe Go code from db/queries via sqlc
-	sqlc generate
+	rm -f internal/db/sqlcgen/*.go
+	sqlc generate --no-remote
 
-sqlc-check: ## Verify generated sqlc code matches db/migrations and db/queries
-	sqlc diff --no-remote
+sqlc-check: ## Verify generated sqlc code matches db/migrations and db/queries (including stale files)
+	@set -eu; \
+	tmp="$$(mktemp -d)"; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	cp sqlc.yaml "$$tmp/sqlc.yaml"; \
+	cp -R db "$$tmp/db"; \
+	(cd "$$tmp" && sqlc generate --no-remote); \
+	diff -ruN internal/db/sqlcgen "$$tmp/internal/db/sqlcgen"
 
 migrate-up: ## Apply goose and River database migrations (requires BAAS_MIGRATOR_DATABASE_URL)
 	go run ./cmd/baas migrate up

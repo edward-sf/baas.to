@@ -6,7 +6,7 @@
 CREATE OR REPLACE FUNCTION public.prevent_append_only_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
   RAISE EXCEPTION 'table %.% is strictly append-only; % is prohibited', TG_TABLE_SCHEMA, TG_TABLE_NAME, TG_OP
@@ -16,6 +16,7 @@ $$;
 -- +goose StatementEnd
 
 -- 1. Tenants: logical multi-tenant isolation boundary (scoped across sandbox and live environments).
+-- Runtime baas_app has SELECT-only access so sandbox sessions cannot suspend live tenants or self-unsuspend.
 CREATE TABLE public.tenants (
   id UUID PRIMARY KEY,
   name TEXT NOT NULL CHECK (char_length(trim(name)) > 0),
@@ -29,33 +30,30 @@ ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tenants FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY tenants_tenant_isolation ON public.tenants
-  FOR ALL
+  FOR SELECT
   TO baas_app
   USING (
     id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND NULLIF(current_setting('app.environment', true), '') IN ('sandbox', 'live')
-  )
-  WITH CHECK (
-    id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
-    AND NULLIF(current_setting('app.environment', true), '') IN ('sandbox', 'live')
   );
 
--- Narrow SELECT policy for baas_migrator so SECURITY DEFINER pre-auth lookup functions can verify tenant status.
-CREATE POLICY tenants_bootstrap_select ON public.tenants
-  FOR SELECT
+-- Control-plane / bootstrap access for baas_migrator (tenant provisioning, status changes, and SECURITY DEFINER lookups).
+CREATE POLICY tenants_migrator_admin ON public.tenants
+  FOR ALL
   TO baas_migrator
-  USING (true);
+  USING (true)
+  WITH CHECK (true);
 
 REVOKE ALL ON TABLE public.tenants FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.tenants TO baas_app;
+GRANT SELECT ON TABLE public.tenants TO baas_app;
 
--- 2. API Keys: salted hashes with explicit scopes and environment-aligned prefixes.
+-- 2. API Keys: per-key salted hashes with unique public prefixes, explicit scopes, and env-aligned prefixes.
 CREATE TABLE public.api_keys (
   id UUID PRIMARY KEY,
   tenant_id UUID NOT NULL REFERENCES public.tenants(id) ON DELETE RESTRICT,
   environment TEXT NOT NULL CHECK (environment IN ('sandbox', 'live')),
   name TEXT NOT NULL CHECK (char_length(trim(name)) > 0),
-  key_prefix TEXT NOT NULL CHECK (key_prefix ~ '^baas_(live|test)_[a-zA-Z0-9]{4,16}$'),
+  key_prefix TEXT NOT NULL UNIQUE CHECK (key_prefix ~ '^baas_(live|test)_[a-zA-Z0-9]{4,16}$'),
   key_salt BYTEA NOT NULL CHECK (octet_length(key_salt) >= 16),
   key_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(key_hash) = 32),
   scopes TEXT[] NOT NULL CHECK (
@@ -68,13 +66,12 @@ CREATE TABLE public.api_keys (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT api_keys_env_prefix_match CHECK (
-    (environment = 'live' AND key_prefix LIKE 'baas_live_%')
-    OR (environment = 'sandbox' AND key_prefix LIKE 'baas_test_%')
+    (environment = 'live' AND starts_with(key_prefix, 'baas_live_'))
+    OR (environment = 'sandbox' AND starts_with(key_prefix, 'baas_test_'))
   )
 );
 
 CREATE INDEX idx_api_keys_tenant_env ON public.api_keys (tenant_id, environment, created_at DESC);
-CREATE INDEX idx_api_keys_prefix ON public.api_keys (key_prefix);
 
 ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.api_keys FORCE ROW LEVEL SECURITY;
@@ -119,7 +116,7 @@ CREATE TABLE public.sources (
   replay_window_seconds INTEGER NOT NULL DEFAULT 300 CHECK (
     replay_window_seconds > 0 AND replay_window_seconds <= 86400
   ),
-  config JSONB NOT NULL DEFAULT '{}'::jsonb,
+  config JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(config) = 'object'),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT sources_secondary_secret_version_pair CHECK (
@@ -200,7 +197,7 @@ CREATE TABLE public.raw_events (
   external_event_id TEXT NOT NULL CHECK (char_length(trim(external_event_id)) > 0),
   provider TEXT NOT NULL CHECK (provider ~ '^[a-z][a-z0-9_]{1,63}$'),
   provider_event_type TEXT NOT NULL DEFAULT '',
-  headers JSONB NOT NULL DEFAULT '{}'::jsonb,
+  headers JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(headers) = 'object'),
   payload BYTEA NOT NULL CHECK (octet_length(payload) > 0),
   payload_sha256 BYTEA NOT NULL CHECK (octet_length(payload_sha256) = 32),
   content_type TEXT NOT NULL DEFAULT 'application/json',
@@ -220,8 +217,8 @@ CREATE INDEX idx_raw_events_source_external_id
   ON public.raw_events (tenant_id, environment, source_id, external_event_id);
 
 CREATE TRIGGER trg_raw_events_append_only
-  BEFORE UPDATE OR DELETE ON public.raw_events
-  FOR EACH ROW
+  BEFORE UPDATE OR DELETE OR TRUNCATE ON public.raw_events
+  FOR EACH STATEMENT
   EXECUTE FUNCTION public.prevent_append_only_mutation();
 
 ALTER TABLE public.raw_events ENABLE ROW LEVEL SECURITY;
@@ -242,7 +239,7 @@ CREATE POLICY raw_events_tenant_isolation ON public.raw_events
 REVOKE ALL ON TABLE public.raw_events FROM PUBLIC;
 GRANT SELECT, INSERT ON TABLE public.raw_events TO baas_app;
 
--- 6. Narrow SECURITY DEFINER pre-auth bootstrap functions (locked search_path = pg_catalog, public).
+-- 6. Narrow SECURITY DEFINER pre-auth bootstrap functions (locked search_path = pg_catalog, public, pg_temp).
 -- Allows baas_app to resolve tenant context before RLS session variables can be set, without BYPASSRLS.
 
 -- +goose StatementBegin
@@ -264,7 +261,7 @@ RETURNS TABLE (
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
   SELECT
     s.id AS source_id,
@@ -292,40 +289,44 @@ REVOKE ALL ON FUNCTION public.resolve_source_context(UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.resolve_source_context(UUID) TO baas_app, baas_migrator;
 
 -- +goose StatementBegin
-CREATE OR REPLACE FUNCTION public.authenticate_api_key(p_key_hash BYTEA)
+CREATE OR REPLACE FUNCTION public.authenticate_api_key(p_key_prefix TEXT)
 RETURNS TABLE (
   api_key_id UUID,
   tenant_id UUID,
   environment TEXT,
+  key_salt BYTEA,
+  key_hash BYTEA,
   scopes TEXT[],
   expires_at TIMESTAMPTZ
 )
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog, public, pg_temp
 AS $$
   SELECT
     k.id AS api_key_id,
     k.tenant_id,
     k.environment,
+    k.key_salt,
+    k.key_hash,
     k.scopes,
     k.expires_at
   FROM public.api_keys k
   INNER JOIN public.tenants t ON t.id = k.tenant_id
-  WHERE k.key_hash = p_key_hash
+  WHERE k.key_prefix = p_key_prefix
     AND k.revoked_at IS NULL
-    AND (k.expires_at IS NULL OR k.expires_at > now())
+    AND (k.expires_at IS NULL OR k.expires_at > pg_catalog.now())
     AND t.status = 'active'
   LIMIT 1;
 $$;
 -- +goose StatementEnd
 
-REVOKE ALL ON FUNCTION public.authenticate_api_key(BYTEA) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.authenticate_api_key(BYTEA) TO baas_app, baas_migrator;
+REVOKE ALL ON FUNCTION public.authenticate_api_key(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.authenticate_api_key(TEXT) TO baas_app, baas_migrator;
 
 -- +goose Down
-DROP FUNCTION IF EXISTS public.authenticate_api_key(BYTEA);
+DROP FUNCTION IF EXISTS public.authenticate_api_key(TEXT);
 DROP FUNCTION IF EXISTS public.resolve_source_context(UUID);
 DROP TABLE IF EXISTS public.raw_events;
 DROP TABLE IF EXISTS public.raw_event_dedup;

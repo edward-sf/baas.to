@@ -2,10 +2,12 @@ package db
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,20 +21,34 @@ type RowQuerier interface {
 }
 
 // SourceContext is the narrow pre-auth ingestion context returned by
-// public.resolve_source_context(UUID).
+// public.resolve_source_context(UUID). Sensitive secret ciphertexts and config
+// are redacted across slog, fmt, and JSON serialization.
 type SourceContext struct {
-	SourceID                  uuid.UUID
-	TenantID                  uuid.UUID
-	Environment               Environment
-	Provider                  string
-	Status                    string
-	SigningSecretCiphertext   []byte
-	KeyVersion                int32
-	SecondarySecretCiphertext []byte
-	SecondaryKeyVersion       *int32
-	ReplayWindowSeconds       int32
-	Config                    []byte
-	UpdatedAt                 time.Time
+	SourceID                  uuid.UUID   `json:"source_id"`
+	TenantID                  uuid.UUID   `json:"tenant_id"`
+	Environment               Environment `json:"environment"`
+	Provider                  string      `json:"provider"`
+	Status                    string      `json:"status"`
+	SigningSecretCiphertext   []byte      `json:"-"`
+	KeyVersion                int32       `json:"key_version"`
+	SecondarySecretCiphertext []byte      `json:"-"`
+	SecondaryKeyVersion       *int32      `json:"secondary_key_version,omitempty"`
+	ReplayWindowSeconds       int32       `json:"replay_window_seconds"`
+	Config                    []byte      `json:"-"`
+	UpdatedAt                 time.Time   `json:"updated_at"`
+}
+
+// String implements fmt.Stringer with redaction of ciphertexts and raw config.
+func (sc SourceContext) String() string {
+	return fmt.Sprintf(
+		"SourceContext{source_id=%s tenant_id=%s env=%s provider=%s status=%s key_version=%d has_secondary=%t}",
+		sc.SourceID, sc.TenantID, sc.Environment, sc.Provider, sc.Status, sc.KeyVersion, len(sc.SecondarySecretCiphertext) > 0,
+	)
+}
+
+// GoString implements fmt.GoStringer with redaction of ciphertexts and raw config.
+func (sc SourceContext) GoString() string {
+	return sc.String()
 }
 
 // LogValue implements slog.LogValuer, redacting encrypted secret bytes and raw config.
@@ -58,13 +74,48 @@ func (sc SourceContext) TenantContext() TenantContext {
 }
 
 // AuthenticatedAPIKey is the narrow pre-auth API key metadata returned by
-// public.authenticate_api_key(BYTEA).
+// public.authenticate_api_key(TEXT). KeySalt and KeyHash are redacted from
+// logs, fmt, and JSON serialization and verified in constant time in Go.
 type AuthenticatedAPIKey struct {
-	APIKeyID    uuid.UUID
-	TenantID    uuid.UUID
-	Environment Environment
-	Scopes      []string
-	ExpiresAt   *time.Time
+	APIKeyID    uuid.UUID   `json:"api_key_id"`
+	TenantID    uuid.UUID   `json:"tenant_id"`
+	Environment Environment `json:"environment"`
+	KeySalt     []byte      `json:"-"`
+	KeyHash     []byte      `json:"-"`
+	Scopes      []string    `json:"scopes"`
+	ExpiresAt   *time.Time  `json:"expires_at,omitempty"`
+}
+
+// String implements fmt.Stringer with redaction of KeySalt and KeyHash.
+func (k AuthenticatedAPIKey) String() string {
+	return fmt.Sprintf(
+		"AuthenticatedAPIKey{api_key_id=%s tenant_id=%s env=%s scopes=%v}",
+		k.APIKeyID, k.TenantID, k.Environment, k.Scopes,
+	)
+}
+
+// GoString implements fmt.GoStringer with redaction of KeySalt and KeyHash.
+func (k AuthenticatedAPIKey) GoString() string {
+	return k.String()
+}
+
+// LogValue implements slog.LogValuer with redaction of KeySalt and KeyHash.
+func (k AuthenticatedAPIKey) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("api_key_id", k.APIKeyID.String()),
+		slog.String("tenant_id", k.TenantID.String()),
+		slog.String("environment", string(k.Environment)),
+		slog.Any("scopes", k.Scopes),
+	)
+}
+
+// VerifyHash performs a constant-time comparison between candidateHash and the
+// stored salted digest.
+func (k AuthenticatedAPIKey) VerifyHash(candidateHash []byte) bool {
+	if len(k.KeyHash) == 0 || len(candidateHash) != len(k.KeyHash) {
+		return false
+	}
+	return subtle.ConstantTimeCompare(candidateHash, k.KeyHash) == 1
 }
 
 // HasScope reports whether the key grants the requested scope (or admin).
@@ -142,29 +193,35 @@ SELECT
   api_key_id,
   tenant_id,
   environment,
+  key_salt,
+  key_hash,
   scopes,
   expires_at
 FROM public.authenticate_api_key($1)
 `
 
-// AuthenticateAPIKey resolves an active, non-revoked, non-expired API key hash
-// prior to establishing tenant RLS context via the SECURITY DEFINER lookup function.
-func AuthenticateAPIKey(ctx context.Context, q RowQuerier, keyHash []byte) (AuthenticatedAPIKey, error) {
+// AuthenticateAPIKey resolves an active, non-revoked, non-expired API key by its
+// unique public prefix prior to establishing tenant RLS context. Callers must
+// derive the salted hash using the returned KeySalt and verify via VerifyHash.
+func AuthenticateAPIKey(ctx context.Context, q RowQuerier, keyPrefix string) (AuthenticatedAPIKey, error) {
 	if q == nil {
 		return AuthenticatedAPIKey{}, errors.New("row querier must not be nil")
 	}
-	if len(keyHash) != 32 {
-		return AuthenticatedAPIKey{}, errors.New("key_hash must be 32 bytes")
+	prefix := strings.TrimSpace(keyPrefix)
+	if prefix == "" {
+		return AuthenticatedAPIKey{}, errors.New("key_prefix must not be empty")
 	}
 
 	var (
 		ak     AuthenticatedAPIKey
 		rawEnv string
 	)
-	err := q.QueryRow(ctx, authKeyLookupSQL, keyHash).Scan(
+	err := q.QueryRow(ctx, authKeyLookupSQL, prefix).Scan(
 		&ak.APIKeyID,
 		&ak.TenantID,
 		&rawEnv,
+		&ak.KeySalt,
+		&ak.KeyHash,
 		&ak.Scopes,
 		&ak.ExpiresAt,
 	)

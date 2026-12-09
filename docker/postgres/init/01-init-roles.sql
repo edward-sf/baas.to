@@ -14,6 +14,7 @@ BEGIN
   END IF;
 
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO baas_migrator, baas_app', current_database());
+  EXECUTE format('REVOKE TEMP ON DATABASE %I FROM PUBLIC', current_database());
 END
 $$;
 
