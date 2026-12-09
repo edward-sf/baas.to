@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -26,6 +27,13 @@ const (
 	// MaxExternalEventIDLength bounds external_event_id length safely below
 	// PostgreSQL B-tree primary-key index row size limits (~2704 bytes).
 	MaxExternalEventIDLength = 256
+
+	maxStripeSignatureHeaderBytes = 4096
+	maxStripeV1Signatures         = 16
+	maxCustomSignatureHeaderBytes = 256
+	maxCustomTimestampHeaderBytes = 64
+	maxScrubbedHeaderValueBytes   = 1024
+	maxContentTypeBytes           = 256
 
 	defaultCustomSignatureHeader = "X-Webhook-Signature"
 	defaultCustomTimestampHeader = "X-Webhook-Timestamp"
@@ -88,6 +96,8 @@ func ParseCustomHMACConfig(raw []byte) (CustomHMACConfig, error) {
 
 // VerifySignature verifies an inbound webhook's cryptographic signature and replay window
 // against exact wire bytes using constant-time equality across primary and optional secondary secrets.
+// Cryptographic HMAC validation runs before replay-window validation so unauthenticated callers
+// cannot probe per-source replay windows with forged signatures.
 func VerifySignature(
 	provider string,
 	headers http.Header,
@@ -128,7 +138,7 @@ func verifyStripeSignature(
 	now time.Time,
 ) error {
 	sigHeader := strings.TrimSpace(headers.Get("Stripe-Signature"))
-	if sigHeader == "" {
+	if sigHeader == "" || len(sigHeader) > maxStripeSignatureHeaderBytes {
 		return ErrInvalidSignature
 	}
 
@@ -136,7 +146,7 @@ func verifyStripeSignature(
 		tsStr  string
 		v1Sigs [][]byte
 	)
-	for _, part := range strings.Split(sigHeader, ",") {
+	for part := range strings.SplitSeq(sigHeader, ",") {
 		part = strings.TrimSpace(part)
 		k, v, ok := strings.Cut(part, "=")
 		if !ok {
@@ -146,10 +156,15 @@ func verifyStripeSignature(
 		v = strings.TrimSpace(v)
 		switch k {
 		case "t":
-			if tsStr == "" {
-				tsStr = v
+			if tsStr != "" {
+				// Reject duplicate t= fields to prevent parser ambiguity.
+				return ErrInvalidSignature
 			}
+			tsStr = v
 		case "v1":
+			if len(v1Sigs) >= maxStripeV1Signatures {
+				return ErrInvalidSignature
+			}
 			decoded, err := hex.DecodeString(v)
 			if err != nil || len(decoded) != sha256.Size {
 				continue
@@ -166,14 +181,11 @@ func verifyStripeSignature(
 	if err != nil || unixSec <= 0 {
 		return ErrInvalidSignature
 	}
-	if err := checkReplayWindow(time.Unix(unixSec, 0), replayWindow, now); err != nil {
-		return err
-	}
 
-	if matchAnySecretHMAC(tsStr, rawBody, v1Sigs, primarySecret, secondarySecret) {
-		return nil
+	if !matchAnySecretHMAC(tsStr, rawBody, v1Sigs, primarySecret, secondarySecret) {
+		return ErrInvalidSignature
 	}
-	return ErrInvalidSignature
+	return checkReplayWindow(time.Unix(unixSec, 0), replayWindow, now)
 }
 
 func verifyCustomHMACSignature(
@@ -187,7 +199,7 @@ func verifyCustomHMACSignature(
 ) error {
 	rawSig := strings.TrimSpace(headers.Get(cfg.SignatureHeader))
 	rawTS := strings.TrimSpace(headers.Get(cfg.TimestampHeader))
-	if rawSig == "" || rawTS == "" {
+	if rawSig == "" || rawTS == "" || len(rawSig) > maxCustomSignatureHeaderBytes || len(rawTS) > maxCustomTimestampHeaderBytes {
 		return ErrInvalidSignature
 	}
 
@@ -195,20 +207,25 @@ func verifyCustomHMACSignature(
 	if err != nil {
 		return ErrInvalidSignature
 	}
-	if winErr := checkReplayWindow(ts, replayWindow, now); winErr != nil {
-		return winErr
-	}
 
-	hexSig := strings.TrimPrefix(rawSig, "sha256=")
+	hexSig := stripSHA256Prefix(rawSig)
 	decoded, err := hex.DecodeString(hexSig)
 	if err != nil || len(decoded) != sha256.Size {
 		return ErrInvalidSignature
 	}
 
-	if matchAnySecretHMAC(rawTS, rawBody, [][]byte{decoded}, primarySecret, secondarySecret) {
-		return nil
+	if !matchAnySecretHMAC(rawTS, rawBody, [][]byte{decoded}, primarySecret, secondarySecret) {
+		return ErrInvalidSignature
 	}
-	return ErrInvalidSignature
+	return checkReplayWindow(ts, replayWindow, now)
+}
+
+func stripSHA256Prefix(sig string) string {
+	const prefix = "sha256="
+	if len(sig) >= len(prefix) && strings.EqualFold(sig[:len(prefix)], prefix) {
+		return sig[len(prefix):]
+	}
+	return sig
 }
 
 func parseWebhookTimestamp(raw string) (time.Time, error) {
@@ -221,12 +238,10 @@ func parseWebhookTimestamp(raw string) (time.Time, error) {
 	return time.Time{}, errors.New("invalid timestamp")
 }
 
+// checkReplayWindow checks whether ts falls within [now-tolerance, now+tolerance].
+// Uses Before/After directly so far-future timestamps cannot overflow time.Duration.
 func checkReplayWindow(ts time.Time, tolerance time.Duration, now time.Time) error {
-	delta := now.Sub(ts)
-	if delta < 0 {
-		delta = -delta
-	}
-	if delta > tolerance {
+	if ts.Before(now.Add(-tolerance)) || ts.After(now.Add(tolerance)) {
 		return ErrTimestampExpired
 	}
 	return nil
@@ -279,29 +294,34 @@ type EventMetadata struct {
 	ProviderEventType string
 }
 
-// ExtractEventMetadata extracts external_event_id and provider_event_type using
-// json.NewDecoder with UseNumber() (never coercing monetary numbers to float64)
-// and enforces MaxExternalEventIDLength.
+type eventEnvelope struct {
+	ID   json.RawMessage `json:"id"`
+	Type json.RawMessage `json:"type"`
+}
+
+// ExtractEventMetadata validates the full JSON object payload (rejecting trailing data
+// and non-objects without allocating a full map[string]any tree), extracts
+// external_event_id and provider_event_type using json.NewDecoder with UseNumber(),
+// and enforces UTF-8/NUL safety and MaxExternalEventIDLength.
 func ExtractEventMetadata(provider string, headers http.Header, rawBody, sourceConfig []byte) (EventMetadata, error) {
-	if len(bytes.TrimSpace(rawBody)) == 0 {
+	trimmed := bytes.TrimSpace(rawBody)
+	if len(trimmed) == 0 {
 		return EventMetadata{}, fmt.Errorf("%w: empty body", ErrInvalidPayload)
 	}
-
-	var envelope map[string]any
-	dec := json.NewDecoder(bytes.NewReader(rawBody))
-	dec.UseNumber()
-	if err := dec.Decode(&envelope); err != nil {
-		return EventMetadata{}, fmt.Errorf("%w: invalid JSON body", ErrInvalidPayload)
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
+		return EventMetadata{}, fmt.Errorf("%w: valid JSON object required", ErrInvalidPayload)
 	}
-	if envelope == nil {
-		return EventMetadata{}, fmt.Errorf("%w: JSON object required", ErrInvalidPayload)
+
+	var env eventEnvelope
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return EventMetadata{}, fmt.Errorf("%w: invalid JSON body", ErrInvalidPayload)
 	}
 
 	var meta EventMetadata
 	switch provider {
 	case ProviderStripe:
-		meta.ExternalEventID = stringField(envelope, "id")
-		meta.ProviderEventType = stringField(envelope, "type")
+		meta.ExternalEventID = decodeScalarField(env.ID)
+		meta.ProviderEventType = decodeScalarField(env.Type)
 	case ProviderCustomHMAC:
 		cfg, err := ParseCustomHMACConfig(sourceConfig)
 		if err != nil {
@@ -309,11 +329,11 @@ func ExtractEventMetadata(provider string, headers http.Header, rawBody, sourceC
 		}
 		meta.ExternalEventID = strings.TrimSpace(headers.Get(cfg.EventIDHeader))
 		if meta.ExternalEventID == "" {
-			meta.ExternalEventID = stringField(envelope, "id")
+			meta.ExternalEventID = decodeScalarField(env.ID)
 		}
 		meta.ProviderEventType = strings.TrimSpace(headers.Get(cfg.EventTypeHeader))
 		if meta.ProviderEventType == "" {
-			meta.ProviderEventType = stringField(envelope, "type")
+			meta.ProviderEventType = decodeScalarField(env.Type)
 		}
 	default:
 		return EventMetadata{}, fmt.Errorf("%w: %q", ErrUnsupportedProvider, provider)
@@ -325,19 +345,33 @@ func ExtractEventMetadata(provider string, headers http.Header, rawBody, sourceC
 	if len(meta.ExternalEventID) > MaxExternalEventIDLength {
 		return EventMetadata{}, fmt.Errorf("%w: external event id exceeds %d bytes", ErrInvalidPayload, MaxExternalEventIDLength)
 	}
-	if len(meta.ProviderEventType) > MaxExternalEventIDLength {
-		meta.ProviderEventType = meta.ProviderEventType[:MaxExternalEventIDLength]
+	if !isSafePostgresText(meta.ExternalEventID) {
+		return EventMetadata{}, fmt.Errorf("%w: external event id contains invalid UTF-8 or control characters", ErrInvalidPayload)
+	}
+
+	if meta.ProviderEventType != "" {
+		if !isSafePostgresText(meta.ProviderEventType) {
+			return EventMetadata{}, fmt.Errorf("%w: event type contains invalid UTF-8 or control characters", ErrInvalidPayload)
+		}
+		meta.ProviderEventType = truncateUTF8(meta.ProviderEventType, MaxExternalEventIDLength)
 	}
 
 	return meta, nil
 }
 
-func stringField(m map[string]any, key string) string {
-	raw, ok := m[key]
-	if !ok || raw == nil {
+func decodeScalarField(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return ""
 	}
-	switch v := raw.(type) {
+
+	var val any
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&val); err != nil {
+		return ""
+	}
+	switch v := val.(type) {
 	case string:
 		return strings.TrimSpace(v)
 	case json.Number:
@@ -345,6 +379,42 @@ func stringField(m map[string]any, key string) string {
 	default:
 		return ""
 	}
+}
+
+func isSafePostgresText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cutoff := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cutoff = i
+	}
+	return s[:cutoff]
+}
+
+// SanitizeContentType ensures raw_events.content_type is valid UTF-8, free of
+// NUL/control bytes, and bounded in length.
+func SanitizeContentType(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || !isSafePostgresText(s) {
+		return "application/json"
+	}
+	return truncateUTF8(s, maxContentTypeBytes)
 }
 
 var allowedHeaderKeys = []string{
@@ -357,13 +427,16 @@ var allowedHeaderKeys = []string{
 }
 
 // ScrubHeaders serializes only explicitly allowlisted non-secret request headers
-// as a JSON object for audit storage in raw_events.headers.
+// as a JSON object for audit storage in raw_events.headers, rejecting invalid UTF-8/NUL
+// values and capping per-header size.
 func ScrubHeaders(headers http.Header) ([]byte, error) {
 	scrubbed := make(map[string]string, len(allowedHeaderKeys))
 	for _, key := range allowedHeaderKeys {
-		if val := strings.TrimSpace(headers.Get(key)); val != "" {
-			scrubbed[strings.ToLower(key)] = val
+		val := strings.TrimSpace(headers.Get(key))
+		if val == "" || !isSafePostgresText(val) {
+			continue
 		}
+		scrubbed[strings.ToLower(key)] = truncateUTF8(val, maxScrubbedHeaderValueBytes)
 	}
 	encoded, err := json.Marshal(scrubbed)
 	if err != nil {

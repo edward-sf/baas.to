@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -85,6 +85,7 @@ func (s *PostgresStore) PersistWebhook(ctx context.Context, params PersistParams
 	if err != nil {
 		return PersistResult{}, err
 	}
+	createdAt := s.now().UTC()
 
 	var result PersistResult
 	if err := db.WithTenantTx(ctx, s.pool, params.TenantContext, func(txCtx context.Context, tx pgx.Tx) error {
@@ -107,7 +108,7 @@ func (s *PostgresStore) PersistWebhook(ctx context.Context, params PersistParams
 
 		if _, rawErr := q.InsertRawEvent(txCtx, sqlcgen.InsertRawEventParams{
 			ID:                rawEventID,
-			CreatedAt:         s.now().UTC(),
+			CreatedAt:         createdAt,
 			TenantID:          params.TenantContext.TenantID,
 			Environment:       string(params.TenantContext.Environment),
 			SourceID:          params.SourceID,
@@ -124,12 +125,13 @@ func (s *PostgresStore) PersistWebhook(ctx context.Context, params PersistParams
 		}
 
 		if _, jobErr := s.riverClient.InsertTx(txCtx, tx, queue.NormalizeRawEventArgs{
-			TenantID:    params.TenantContext.TenantID,
-			Environment: string(params.TenantContext.Environment),
-			SourceID:    params.SourceID,
-			RawEventID:  rawEventID,
-			Provider:    params.Provider,
-			RequestID:   params.RequestID,
+			TenantID:          params.TenantContext.TenantID,
+			Environment:       string(params.TenantContext.Environment),
+			SourceID:          params.SourceID,
+			RawEventID:        rawEventID,
+			RawEventCreatedAt: createdAt,
+			Provider:          params.Provider,
+			RequestID:         params.RequestID,
 		}, nil); jobErr != nil {
 			return fmt.Errorf("enqueue normalize_raw_event job: %w", jobErr)
 		}
@@ -149,10 +151,10 @@ func (s *PostgresStore) PersistWebhook(ctx context.Context, params PersistParams
 // Result is returned by Service.Ingest for accepted (202) and duplicate (200) webhooks.
 type Result struct {
 	Duplicate       bool      `json:"-"`
-	Status          string    `json:"status"`
-	SourceID        uuid.UUID `json:"source_id"`
-	ExternalEventID string    `json:"external_event_id"`
-	RawEventID      string    `json:"raw_event_id,omitempty"`
+	Status          string    `json:"status" enum:"accepted,duplicate" doc:"Ingestion outcome (accepted for new events, duplicate for idempotent replays)."`
+	SourceID        uuid.UUID `json:"source_id" format:"uuid" doc:"Source UUID that received the webhook."`
+	ExternalEventID string    `json:"external_event_id" doc:"Provider-supplied idempotency event identifier."`
+	RawEventID      string    `json:"raw_event_id,omitempty" format:"uuid" doc:"Persisted UUIDv7 raw_events identifier (present on 202 Accepted)."`
 }
 
 // Service coordinates cached source lookup, constant-time signature verification,
@@ -192,6 +194,9 @@ func NewPostgresService(
 	if err != nil {
 		return nil, err
 	}
+	if cacheOpts.Now != nil {
+		store.now = cacheOpts.Now
+	}
 
 	resolver := func(ctx context.Context, sourceID uuid.UUID) (db.SourceContext, error) {
 		return db.ResolveSourceContext(ctx, pool, sourceID)
@@ -229,7 +234,14 @@ func (s *Service) Ingest(ctx context.Context, sourceID uuid.UUID, headers http.H
 			if errors.Is(refreshErr, ErrSourceNotFound) {
 				return Result{}, ErrSourceNotFound
 			}
-			// Keep original 401 behavior if refresh fails transiently, avoiding secret oracle leaks.
+			if errors.Is(refreshErr, context.Canceled) || errors.Is(refreshErr, context.DeadlineExceeded) {
+				return Result{}, refreshErr
+			}
+			logging.FromContext(ctx).Warn("source secret refresh failed on signature mismatch",
+				slog.String("source_id", sourceID.String()),
+				slog.String("error", refreshErr.Error()),
+			)
+			// Keep 401 behavior on transient DB/key failures to avoid secret oracles.
 			return Result{}, ErrInvalidSignature
 		}
 		if didRefresh {
@@ -255,10 +267,6 @@ func (s *Service) Ingest(ctx context.Context, sourceID uuid.UUID, headers http.H
 	}
 
 	digest := sha256.Sum256(rawBody)
-	contentType := strings.TrimSpace(headers.Get("Content-Type"))
-	if contentType == "" {
-		contentType = "application/json"
-	}
 
 	persisted, err := s.store.PersistWebhook(ctx, PersistParams{
 		TenantContext:     cached.Context.TenantContext(),
@@ -269,7 +277,7 @@ func (s *Service) Ingest(ctx context.Context, sourceID uuid.UUID, headers http.H
 		ScrubbedHeaders:   scrubbedHeaders,
 		RawBody:           rawBody,
 		PayloadSHA256:     digest[:],
-		ContentType:       contentType,
+		ContentType:       SanitizeContentType(headers.Get("Content-Type")),
 		RequestID:         logging.RequestIDFromContext(ctx),
 	})
 	if err != nil {

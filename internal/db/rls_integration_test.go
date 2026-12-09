@@ -396,9 +396,12 @@ func TestRLSIntegration_FailClosedCrossTenantAndCrossEnv(t *testing.T) {
 			t.Fatalf("Tenant A (live) own event = (%+v, %v)", gotEvent, qErr)
 		}
 
-		// Cross-tenant mutation attempt must affect 0 rows.
+		// Cross-tenant mutation attempts must affect 0 rows.
 		if _, qErr := q.RevokeAPIKey(txCtx, keyBLive); !errors.Is(qErr, pgx.ErrNoRows) {
 			t.Fatalf("Tenant A revoked Tenant B key: err=%v, want ErrNoRows", qErr)
+		}
+		if _, qErr := q.ClearSecondarySourceSecret(txCtx, sourceBLive); !errors.Is(qErr, pgx.ErrNoRows) {
+			t.Fatalf("Tenant A cleared Tenant B secondary source secret: err=%v, want ErrNoRows", qErr)
 		}
 		return nil
 	}); txErr != nil {

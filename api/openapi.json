@@ -107,6 +107,48 @@
         ],
         "type": "object"
       },
+      "IngestResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/IngestResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "external_event_id": {
+            "description": "Provider-supplied idempotency event identifier.",
+            "type": "string"
+          },
+          "raw_event_id": {
+            "description": "Persisted UUIDv7 raw_events identifier (present on 202 Accepted).",
+            "format": "uuid",
+            "type": "string"
+          },
+          "source_id": {
+            "description": "Source UUID that received the webhook.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "description": "Ingestion outcome (accepted for new events, duplicate for idempotent replays).",
+            "enum": [
+              "accepted",
+              "duplicate"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "source_id",
+          "external_event_id"
+        ],
+        "type": "object"
+      },
       "ReadyOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -261,37 +303,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "external_event_id": {
-                      "description": "Provider-supplied idempotency event identifier.",
-                      "type": "string"
-                    },
-                    "raw_event_id": {
-                      "description": "Persisted UUIDv7 raw_events identifier (present on 202 Accepted).",
-                      "format": "uuid",
-                      "type": "string"
-                    },
-                    "source_id": {
-                      "description": "Source UUID that received the webhook.",
-                      "format": "uuid",
-                      "type": "string"
-                    },
-                    "status": {
-                      "description": "Ingestion outcome (accepted for new events, duplicate for idempotent replays).",
-                      "enum": [
-                        "accepted",
-                        "duplicate"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "status",
-                    "source_id",
-                    "external_event_id"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/IngestResult"
                 }
               }
             },
@@ -301,37 +313,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "external_event_id": {
-                      "description": "Provider-supplied idempotency event identifier.",
-                      "type": "string"
-                    },
-                    "raw_event_id": {
-                      "description": "Persisted UUIDv7 raw_events identifier (present on 202 Accepted).",
-                      "format": "uuid",
-                      "type": "string"
-                    },
-                    "source_id": {
-                      "description": "Source UUID that received the webhook.",
-                      "format": "uuid",
-                      "type": "string"
-                    },
-                    "status": {
-                      "description": "Ingestion outcome (accepted for new events, duplicate for idempotent replays).",
-                      "enum": [
-                        "accepted",
-                        "duplicate"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "status",
-                    "source_id",
-                    "external_event_id"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/IngestResult"
                 }
               }
             },
@@ -377,6 +359,26 @@
             },
             "description": "Webhook payload exceeds maximum allowed size."
           },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Configured source provider is not supported."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unexpected server or persistence failure."
+          },
           "503": {
             "content": {
               "application/problem+json": {
@@ -385,7 +387,15 @@
                 }
               }
             },
-            "description": "Webhook source is temporarily paused (Retry-After set) or ingestion service unavailable."
+            "description": "Webhook source is temporarily paused (Retry-After set) or ingestion service unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Suggested retry delay in seconds when a webhook source is temporarily paused.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "summary": "Ingest provider webhook",

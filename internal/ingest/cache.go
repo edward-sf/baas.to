@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"github.com/edward-sf/baas.to/internal/crypto"
 	"github.com/edward-sf/baas.to/internal/db"
 )
+
+const defaultSourceLoadTimeout = 5 * time.Second
 
 // ErrSourceNotFound indicates no active or paused source exists for the given ID.
 var ErrSourceNotFound = errors.New("webhook source not found")
@@ -48,31 +51,47 @@ func (cs CachedSource) LogValue() slog.Value {
 	)
 }
 
+func cloneCachedSource(cs CachedSource) CachedSource {
+	cloned := cs
+	cloned.PrimarySecret = bytes.Clone(cs.PrimarySecret)
+	cloned.SecondarySecret = bytes.Clone(cs.SecondarySecret)
+	cloned.Context.SigningSecretCiphertext = bytes.Clone(cs.Context.SigningSecretCiphertext)
+	cloned.Context.SecondarySecretCiphertext = bytes.Clone(cs.Context.SecondarySecretCiphertext)
+	cloned.Context.Config = bytes.Clone(cs.Context.Config)
+	return cloned
+}
+
 type cacheEntry struct {
 	source      CachedSource
 	expiresAt   time.Time
 	lastRefresh time.Time
+	gen         uint64
 }
 
 // SourceCacheOptions configures the in-memory TTL + singleflight source cache.
 type SourceCacheOptions struct {
 	TTL             time.Duration
 	RefreshCooldown time.Duration
+	LoadTimeout     time.Duration
 	Now             func() time.Time
 }
 
 // SourceCache caches decrypted source metadata in memory with TTL expiration,
-// singleflight request coalescing, and per-source rate-limited refresh on HMAC mismatch.
+// singleflight request coalescing (safe against caller ctx cancellation),
+// generation-ordered writes, and per-source rate-limited refresh on HMAC mismatch.
 type SourceCache struct {
 	resolver        SourceResolver
 	keyring         *crypto.Keyring
 	ttl             time.Duration
 	refreshCooldown time.Duration
+	loadTimeout     time.Duration
 	now             func() time.Time
 
-	mu      sync.RWMutex
-	entries map[uuid.UUID]*cacheEntry
-	sf      singleflight.Group
+	mu         sync.RWMutex
+	entries    map[uuid.UUID]*cacheEntry
+	refreshing map[uuid.UUID]bool
+	nextGen    uint64
+	sf         singleflight.Group
 }
 
 // NewSourceCache constructs a SourceCache backed by resolver and keyring.
@@ -91,6 +110,10 @@ func NewSourceCache(resolver SourceResolver, keyring *crypto.Keyring, opts Sourc
 	if cooldown <= 0 {
 		cooldown = 5 * time.Second
 	}
+	loadTimeout := opts.LoadTimeout
+	if loadTimeout <= 0 {
+		loadTimeout = defaultSourceLoadTimeout
+	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -101,8 +124,10 @@ func NewSourceCache(resolver SourceResolver, keyring *crypto.Keyring, opts Sourc
 		keyring:         keyring,
 		ttl:             ttl,
 		refreshCooldown: cooldown,
+		loadTimeout:     loadTimeout,
 		now:             nowFn,
 		entries:         make(map[uuid.UUID]*cacheEntry),
+		refreshing:      make(map[uuid.UUID]bool),
 	}, nil
 }
 
@@ -114,7 +139,7 @@ func (c *SourceCache) Get(ctx context.Context, sourceID uuid.UUID) (CachedSource
 	c.mu.RLock()
 	entry, ok := c.entries[sourceID]
 	if ok && now.Before(entry.expiresAt) {
-		src := entry.source
+		src := cloneCachedSource(entry.source)
 		c.mu.RUnlock()
 		return src, true, nil
 	}
@@ -124,57 +149,86 @@ func (c *SourceCache) Get(ctx context.Context, sourceID uuid.UUID) (CachedSource
 	if err != nil {
 		return CachedSource{}, false, err
 	}
-	return src, false, nil
+	return cloneCachedSource(src), false, nil
 }
 
 // RefreshIfAllowed performs a rate-limited DB reload for sourceID after an HMAC
 // mismatch on a cached entry, enabling zero-downtime multi-node secret rotation
 // while preventing invalid-signature floods from hammering Postgres.
+// Concurrent requests arriving during an active refresh coalesce onto the in-flight
+// singleflight load instead of failing with 401.
 // Returns (source, true, nil) when a refresh occurred, or (zero, false, nil) when throttled.
 func (c *SourceCache) RefreshIfAllowed(ctx context.Context, sourceID uuid.UUID) (CachedSource, bool, error) {
 	now := c.now()
 
 	c.mu.Lock()
-	entry, ok := c.entries[sourceID]
-	if ok && !entry.lastRefresh.IsZero() && now.Sub(entry.lastRefresh) < c.refreshCooldown {
-		c.mu.Unlock()
-		return CachedSource{}, false, nil
-	}
-	if ok {
-		entry.lastRefresh = now
+	if !c.refreshing[sourceID] {
+		if entry, ok := c.entries[sourceID]; ok && !entry.lastRefresh.IsZero() && now.Sub(entry.lastRefresh) < c.refreshCooldown {
+			c.mu.Unlock()
+			return CachedSource{}, false, nil
+		}
+		c.refreshing[sourceID] = true
+		if entry, ok := c.entries[sourceID]; ok {
+			entry.lastRefresh = now
+		}
 	}
 	c.mu.Unlock()
 
 	src, err := c.loadSingleflight(ctx, "refresh:"+sourceID.String(), sourceID, true)
 	if err != nil {
-		if errors.Is(err, ErrSourceNotFound) {
-			c.mu.Lock()
-			delete(c.entries, sourceID)
-			c.mu.Unlock()
-		}
 		return CachedSource{}, false, err
 	}
-	return src, true, nil
+	return cloneCachedSource(src), true, nil
 }
 
-func (c *SourceCache) loadSingleflight(ctx context.Context, sfKey string, sourceID uuid.UUID, markRefresh bool) (CachedSource, error) {
-	val, err, _ := c.sf.Do(sfKey, func() (any, error) {
-		return c.loadAndCache(ctx, sourceID, markRefresh)
+func (c *SourceCache) loadSingleflight(ctx context.Context, sfKey string, sourceID uuid.UUID, isRefresh bool) (CachedSource, error) {
+	ch := c.sf.DoChan(sfKey, func() (any, error) {
+		if isRefresh {
+			defer func() {
+				c.mu.Lock()
+				delete(c.refreshing, sourceID)
+				c.mu.Unlock()
+			}()
+		}
+
+		// Detach from the initiating caller's cancelation so one dropped HTTP request
+		// never poisons coalesced peers waiting on the same DB lookup.
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.loadTimeout)
+		defer cancel()
+
+		return c.loadAndCache(loadCtx, sourceID, isRefresh)
 	})
-	if err != nil {
-		return CachedSource{}, err
+
+	select {
+	case <-ctx.Done():
+		return CachedSource{}, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return CachedSource{}, res.Err
+		}
+		src, ok := res.Val.(CachedSource)
+		if !ok {
+			return CachedSource{}, errors.New("unexpected singleflight result type")
+		}
+		return src, nil
 	}
-	src, ok := val.(CachedSource)
-	if !ok {
-		return CachedSource{}, errors.New("unexpected singleflight result type")
-	}
-	return src, nil
 }
 
 func (c *SourceCache) loadAndCache(ctx context.Context, sourceID uuid.UUID, markRefresh bool) (CachedSource, error) {
+	c.mu.Lock()
+	c.nextGen++
+	fetchGen := c.nextGen
+	c.mu.Unlock()
+
 	sc, err := c.resolver(ctx, sourceID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			// Evict disabled/deleted/suspended sources from memory immediately.
+			c.mu.Lock()
+			if existing, ok := c.entries[sourceID]; ok && existing.gen <= fetchGen {
+				delete(c.entries, sourceID)
+			}
+			c.mu.Unlock()
 			return CachedSource{}, ErrSourceNotFound
 		}
 		return CachedSource{}, fmt.Errorf("load source %s: %w", sourceID, err)
@@ -187,9 +241,15 @@ func (c *SourceCache) loadAndCache(ctx context.Context, sourceID uuid.UUID, mark
 
 	now := c.now()
 	c.mu.Lock()
-	prev, exists := c.entries[sourceID]
+	if prev, exists := c.entries[sourceID]; exists && prev.gen > fetchGen {
+		// A newer fetch (e.g. a concurrent rotation refresh) already populated the cache; do not clobber it.
+		newer := prev.source
+		c.mu.Unlock()
+		return newer, nil
+	}
+
 	lastRefresh := time.Time{}
-	if exists {
+	if prev, exists := c.entries[sourceID]; exists {
 		lastRefresh = prev.lastRefresh
 	}
 	if markRefresh {
@@ -199,6 +259,7 @@ func (c *SourceCache) loadAndCache(ctx context.Context, sourceID uuid.UUID, mark
 		source:      cached,
 		expiresAt:   now.Add(c.ttl),
 		lastRefresh: lastRefresh,
+		gen:         fetchGen,
 	}
 	c.mu.Unlock()
 

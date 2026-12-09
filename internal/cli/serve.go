@@ -91,6 +91,9 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 				}
 
 				readiness = api.ReadinessCheckFunc(func(checkCtx context.Context) error {
+					if ingester == nil {
+						return errors.New("webhook ingestion encryption key (BAAS_ENCRYPTION_KEY) is not configured")
+					}
 					pingCtx, cancel := context.WithTimeout(checkCtx, readinessPingTimeout)
 					defer cancel()
 					return pool.Ping(pingCtx)

@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
@@ -17,12 +18,13 @@ const NormalizeRawEventKind = "ingest.normalize_raw_event"
 // NormalizeRawEventArgs identifies a persisted raw_events row ready for
 // canonical financial normalization and ledger projection.
 type NormalizeRawEventArgs struct {
-	TenantID    uuid.UUID `json:"tenant_id"`
-	Environment string    `json:"environment"`
-	SourceID    uuid.UUID `json:"source_id"`
-	RawEventID  uuid.UUID `json:"raw_event_id"`
-	Provider    string    `json:"provider"`
-	RequestID   string    `json:"request_id,omitempty"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	Environment       string    `json:"environment"`
+	SourceID          uuid.UUID `json:"source_id"`
+	RawEventID        uuid.UUID `json:"raw_event_id"`
+	RawEventCreatedAt time.Time `json:"raw_event_created_at"`
+	Provider          string    `json:"provider"`
+	RequestID         string    `json:"request_id,omitempty"`
 }
 
 // Kind implements river.JobArgs.

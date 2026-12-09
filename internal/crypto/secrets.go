@@ -85,14 +85,15 @@ func NewSingleKeyring(version int32, encodedKey string) (*Keyring, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(raw)
 	return NewKeyring(version, map[int32][]byte{version: raw})
 }
 
 // ParseKeyMaterial decodes a 32-byte AES-256 key encoded as hex (64 chars) or
-// standard/URL/raw base64.
+// strict standard/URL/raw base64 without embedded newlines.
 func ParseKeyMaterial(encoded string) ([]byte, error) {
 	s := strings.TrimSpace(encoded)
-	if s == "" {
+	if s == "" || strings.ContainsAny(s, "\r\n") {
 		return nil, ErrInvalidKey
 	}
 
@@ -103,10 +104,10 @@ func ParseKeyMaterial(encoded string) ([]byte, error) {
 	}
 
 	for _, enc := range []*base64.Encoding{
-		base64.StdEncoding,
-		base64.RawStdEncoding,
-		base64.URLEncoding,
-		base64.RawURLEncoding,
+		base64.StdEncoding.Strict(),
+		base64.RawStdEncoding.Strict(),
+		base64.URLEncoding.Strict(),
+		base64.RawURLEncoding.Strict(),
 	} {
 		if decoded, err := enc.DecodeString(s); err == nil && len(decoded) == KeySize {
 			return decoded, nil

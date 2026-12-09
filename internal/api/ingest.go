@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -137,36 +138,13 @@ func writeProblem(w http.ResponseWriter, logger *slog.Logger, status int, title,
 	}
 }
 
+// IngestResult is the OpenAPI 3.1 response schema for POST /v1/ingest/{source_id}.
+type IngestResult ingest.Result
+
 func (s *Server) registerIngestOpenAPI() {
 	oa := s.Huma.OpenAPI()
 
-	ingestResultSchema := &huma.Schema{
-		Type: huma.TypeObject,
-		Properties: map[string]*huma.Schema{
-			"status": {
-				Type:        huma.TypeString,
-				Enum:        []any{"accepted", "duplicate"},
-				Description: "Ingestion outcome (accepted for new events, duplicate for idempotent replays).",
-			},
-			"source_id": {
-				Type:        huma.TypeString,
-				Format:      "uuid",
-				Description: "Source UUID that received the webhook.",
-			},
-			"external_event_id": {
-				Type:        huma.TypeString,
-				Description: "Provider-supplied idempotency event identifier.",
-			},
-			"raw_event_id": {
-				Type:        huma.TypeString,
-				Format:      "uuid",
-				Description: "Persisted UUIDv7 raw_events identifier (present on 202 Accepted).",
-			},
-		},
-		Required:             []string{"status", "source_id", "external_event_id"},
-		AdditionalProperties: false,
-	}
-
+	ingestResultRef := oa.Components.Schemas.Schema(reflect.TypeOf(IngestResult{}), true, "IngestResult")
 	errorRef := &huma.Schema{Ref: "#/components/schemas/ErrorModel"}
 	problemResp := func(desc string) *huma.Response {
 		return &huma.Response{
@@ -175,6 +153,14 @@ func (s *Server) registerIngestOpenAPI() {
 				"application/problem+json": {Schema: errorRef},
 			},
 		}
+	}
+
+	serviceUnavailableResp := problemResp("Webhook source is temporarily paused (Retry-After set) or ingestion service unavailable.")
+	serviceUnavailableResp.Headers = map[string]*huma.Param{
+		"Retry-After": {
+			Description: "Suggested retry delay in seconds when a webhook source is temporarily paused.",
+			Schema:      &huma.Schema{Type: huma.TypeString},
+		},
 	}
 
 	oa.AddOperation(&huma.Operation{
@@ -227,20 +213,22 @@ func (s *Server) registerIngestOpenAPI() {
 			"200": {
 				Description: "Duplicate webhook acknowledged idempotently without re-enqueuing.",
 				Content: map[string]*huma.MediaType{
-					"application/json": {Schema: ingestResultSchema},
+					"application/json": {Schema: ingestResultRef},
 				},
 			},
 			"202": {
 				Description: "Webhook verified and durably queued in a single transaction.",
 				Content: map[string]*huma.MediaType{
-					"application/json": {Schema: ingestResultSchema},
+					"application/json": {Schema: ingestResultRef},
 				},
 			},
 			"400": problemResp("Malformed source_id, invalid JSON body, or missing/oversized external event ID."),
 			"401": problemResp("Missing, invalid, or expired webhook signature/timestamp."),
 			"404": problemResp("Webhook source not found, disabled, or tenant suspended."),
 			"413": problemResp("Webhook payload exceeds maximum allowed size."),
-			"503": problemResp("Webhook source is temporarily paused (Retry-After set) or ingestion service unavailable."),
+			"422": problemResp("Configured source provider is not supported."),
+			"500": problemResp("Unexpected server or persistence failure."),
+			"503": serviceUnavailableResp,
 		},
 	})
 }
