@@ -37,18 +37,31 @@ func (NormalizeRawEventArgs) Kind() string {
 // canonical_events, ledger_entries, and projected transactions.
 type NormalizeRawEventWorker struct {
 	river.WorkerDefaults[NormalizeRawEventArgs]
+	Logger *slog.Logger
 }
 
 // Work acknowledges receipt of the durably queued raw event with structured trace logging.
-func (NormalizeRawEventWorker) Work(ctx context.Context, job *river.Job[NormalizeRawEventArgs]) error {
+func (w NormalizeRawEventWorker) Work(ctx context.Context, job *river.Job[NormalizeRawEventArgs]) error {
 	args := job.Args
-	logging.FromContext(ctx).Info("normalization job received",
-		slog.String("request_id", args.RequestID),
+	logger := w.Logger
+	if logger == nil {
+		logger = logging.FromContext(ctx)
+	}
+	if args.RequestID != "" {
+		ctx = logging.WithRequestID(ctx, args.RequestID)
+		logger = logger.With(slog.String("request_id", args.RequestID))
+	}
+	ctx = logging.WithLogger(ctx, logger)
+
+	logger.InfoContext(ctx, "normalization job processed",
 		slog.String("tenant_id", args.TenantID.String()),
 		slog.String("environment", args.Environment),
 		slog.String("source_id", args.SourceID.String()),
 		slog.String("raw_event_id", args.RawEventID.String()),
+		slog.Time("raw_event_created_at", args.RawEventCreatedAt),
 		slog.String("provider", args.Provider),
+		slog.Int64("river_job_id", job.ID),
+		slog.Int("attempt", job.Attempt),
 	)
 	return nil
 }

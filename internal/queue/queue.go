@@ -45,21 +45,28 @@ func (NoopWorker) Work(_ context.Context, _ *river.Job[NoopJobArgs]) error {
 }
 
 // NewDefaultWorkers builds a River Workers bundle pre-populated with baseline
-// system and ingestion workers so River clients always satisfy non-empty bundle validation.
+// system and ingestion workers using the default logger fallback.
 func NewDefaultWorkers() *river.Workers {
+	return NewDefaultWorkersWithLogger(nil)
+}
+
+// NewDefaultWorkersWithLogger builds a River Workers bundle pre-populated with baseline
+// system and ingestion workers wired to the provided slog.Logger.
+func NewDefaultWorkersWithLogger(logger *slog.Logger) *river.Workers {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, NoopWorker{})
-	river.AddWorker(workers, NormalizeRawEventWorker{})
+	river.AddWorker(workers, NormalizeRawEventWorker{Logger: logger})
 	return workers
 }
 
 // Config controls River client creation for insert-only API nodes and worker nodes.
 type Config struct {
-	Schema          string
-	Logger          *slog.Logger
-	PollOnly        bool
-	SoftStopTimeout time.Duration
-	Queues          map[string]river.QueueConfig
+	Schema            string
+	Logger            *slog.Logger
+	PollOnly          bool
+	FetchPollInterval time.Duration
+	SoftStopTimeout   time.Duration
+	Queues            map[string]river.QueueConfig
 }
 
 // NewInsertOnlyConfig builds a River config for baas serve (Queues: nil),
@@ -83,12 +90,13 @@ func NewWorkerConfig(workers *river.Workers, cfg Config) *river.Config {
 	}
 
 	return &river.Config{
-		Logger:          cfg.Logger,
-		Schema:          normalizeSchema(cfg.Schema),
-		PollOnly:        cfg.PollOnly,
-		SoftStopTimeout: cfg.SoftStopTimeout,
-		Queues:          queues,
-		Workers:         workers,
+		Logger:            cfg.Logger,
+		Schema:            normalizeSchema(cfg.Schema),
+		PollOnly:          cfg.PollOnly,
+		FetchPollInterval: cfg.FetchPollInterval,
+		SoftStopTimeout:   cfg.SoftStopTimeout,
+		Queues:            queues,
+		Workers:           workers,
 	}
 }
 

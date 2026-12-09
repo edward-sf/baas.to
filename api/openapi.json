@@ -217,7 +217,7 @@
     },
     "/readyz": {
       "get": {
-        "description": "Verifies connectivity to required dependencies before accepting traffic.",
+        "description": "Verifies connectivity to required dependencies (PostgreSQL and optional Valkey/Redis) before accepting traffic.",
         "operationId": "get-readyz",
         "responses": {
           "200": {
@@ -230,7 +230,7 @@
             },
             "description": "OK"
           },
-          "default": {
+          "500": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -238,7 +238,17 @@
                 }
               }
             },
-            "description": "Error"
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Readiness probe",

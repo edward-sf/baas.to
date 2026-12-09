@@ -40,11 +40,11 @@ test: ## Run Go unit tests
 test-race: ## Run Go tests with the race detector enabled
 	go test -race -count=1 ./...
 
-test-rls: ## Run Postgres RLS & ingestion integration tests as baas_app (requires local Postgres)
+test-rls: ## Run Postgres RLS, ingestion & zero-drop worker integration tests as baas_app
 	BAAS_REQUIRE_DB_TESTS=1 \
 	BAAS_TEST_MIGRATOR_DATABASE_URL=$${BAAS_TEST_MIGRATOR_DATABASE_URL:-postgres://baas_migrator:baas_migrator_dev@127.0.0.1:5432/baas?sslmode=disable} \
 	BAAS_TEST_APP_DATABASE_URL=$${BAAS_TEST_APP_DATABASE_URL:-postgres://baas_app:baas_app_dev@127.0.0.1:5432/baas?sslmode=disable} \
-	go test -p 1 -race -count=1 -v ./internal/db ./internal/ingest -run 'Test(RLS|Ingest)Integration'
+	go test -p 1 -race -count=1 -v ./internal/db ./internal/ingest ./internal/queue -run 'Test(RLS|Ingest|ZeroDrop)Integration'
 
 sqlc: ## Regenerate type-safe Go code from db/queries via sqlc
 	rm -f internal/db/sqlcgen/*.go
