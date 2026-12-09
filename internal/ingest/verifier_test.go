@@ -82,6 +82,7 @@ func TestVerifyStripeSignature(t *testing.T) {
 		"v1=abcd",
 		"t=notanumber,v1=" + strings.Repeat("aa", 32),
 		"t=" + ts + ",t=" + ts + ",v1=" + strings.TrimPrefix(ComputeCustomHMACSignature(primary, ts, rawBody), "sha256="),
+		"t=,t=" + ts + ",v1=" + strings.TrimPrefix(ComputeCustomHMACSignature(primary, ts, rawBody), "sha256="),
 		tooManyV1,
 		"t=" + ts + ",v1=" + strings.Repeat("a", maxStripeSignatureHeaderBytes),
 	}

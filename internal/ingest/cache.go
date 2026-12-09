@@ -58,6 +58,10 @@ func cloneCachedSource(cs CachedSource) CachedSource {
 	cloned.Context.SigningSecretCiphertext = bytes.Clone(cs.Context.SigningSecretCiphertext)
 	cloned.Context.SecondarySecretCiphertext = bytes.Clone(cs.Context.SecondarySecretCiphertext)
 	cloned.Context.Config = bytes.Clone(cs.Context.Config)
+	if cs.Context.SecondaryKeyVersion != nil {
+		v := *cs.Context.SecondaryKeyVersion
+		cloned.Context.SecondaryKeyVersion = &v
+	}
 	return cloned
 }
 
@@ -186,6 +190,7 @@ func (c *SourceCache) loadSingleflight(ctx context.Context, sfKey string, source
 		if isRefresh {
 			defer func() {
 				c.mu.Lock()
+				c.sf.Forget(sfKey)
 				delete(c.refreshing, sourceID)
 				c.mu.Unlock()
 			}()

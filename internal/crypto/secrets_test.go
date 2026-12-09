@@ -32,7 +32,8 @@ func TestParseKeyMaterial(t *testing.T) {
 		t.Fatalf("ParseKeyMaterial(hex) = (%x, %v), want match", fromHex, err)
 	}
 
-	fromStdB64, err := ParseKeyMaterial(base64.StdEncoding.EncodeToString(raw))
+	stdB64 := base64.StdEncoding.EncodeToString(raw)
+	fromStdB64, err := ParseKeyMaterial(stdB64)
 	if err != nil || !bytes.Equal(fromStdB64, raw) {
 		t.Fatalf("ParseKeyMaterial(std b64) = (%x, %v), want match", fromStdB64, err)
 	}
@@ -42,7 +43,21 @@ func TestParseKeyMaterial(t *testing.T) {
 		t.Fatalf("ParseKeyMaterial(raw b64) = (%x, %v), want match", fromRawB64, err)
 	}
 
-	for _, bad := range []string{"", "   ", "too-short", base64.StdEncoding.EncodeToString([]byte("16-byte-key-only"))} {
+	// Non-canonical trailing pad bit: last base64 char of 32-byte key (43 chars + "=") has 2 unused LSBs.
+	nonCanonical := stdB64[:42] + "B="
+	if nonCanonical == stdB64 {
+		nonCanonical = stdB64[:42] + "C="
+	}
+
+	for _, bad := range []string{
+		"",
+		"   ",
+		"too-short",
+		base64.StdEncoding.EncodeToString([]byte("16-byte-key-only")),
+		stdB64[:12] + "\n" + stdB64[12:],
+		stdB64[:12] + "\r\n" + stdB64[12:],
+		nonCanonical,
+	} {
 		if _, err := ParseKeyMaterial(bad); !errors.Is(err, ErrInvalidKey) {
 			t.Fatalf("ParseKeyMaterial(%q) err = %v, want ErrInvalidKey", bad, err)
 		}

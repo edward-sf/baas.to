@@ -143,6 +143,7 @@ func verifyStripeSignature(
 	}
 
 	var (
+		seenTS bool
 		tsStr  string
 		v1Sigs [][]byte
 	)
@@ -156,10 +157,11 @@ func verifyStripeSignature(
 		v = strings.TrimSpace(v)
 		switch k {
 		case "t":
-			if tsStr != "" {
-				// Reject duplicate t= fields to prevent parser ambiguity.
+			if seenTS {
+				// Reject duplicate t= fields (including empty t=) to prevent parser ambiguity.
 				return ErrInvalidSignature
 			}
+			seenTS = true
 			tsStr = v
 		case "v1":
 			if len(v1Sigs) >= maxStripeV1Signatures {
