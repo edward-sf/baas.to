@@ -16,7 +16,9 @@ import (
 
 	"github.com/edward-sf/baas.to/internal/api"
 	"github.com/edward-sf/baas.to/internal/buildinfo"
+	"github.com/edward-sf/baas.to/internal/crypto"
 	"github.com/edward-sf/baas.to/internal/db"
+	"github.com/edward-sf/baas.to/internal/ingest"
 	"github.com/edward-sf/baas.to/internal/queue"
 )
 
@@ -44,8 +46,11 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
-			var pool *pgxpool.Pool
-			var readiness api.ReadinessChecker
+			var (
+				pool      *pgxpool.Pool
+				readiness api.ReadinessChecker
+				ingester  api.Ingester
+			)
 
 			if !cfg.DatabaseURL.IsEmpty() {
 				pool, err = db.NewPool(ctx, db.PoolConfig{
@@ -60,11 +65,29 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 				defer pool.Close()
 
 				// Insert-only River client (Queues: nil) keeps API nodes PgBouncer-safe.
-				if _, err := queue.NewInsertOnlyClient(pool, queue.Config{
+				riverClient, riverErr := queue.NewInsertOnlyClient(pool, queue.Config{
 					Schema: cfg.RiverSchema,
 					Logger: logger,
-				}); err != nil {
-					return fmt.Errorf("init river client: %w", err)
+				})
+				if riverErr != nil {
+					return fmt.Errorf("init river client: %w", riverErr)
+				}
+
+				if !cfg.EncryptionKey.IsEmpty() {
+					keyring, krErr := crypto.NewSingleKeyring(cfg.EncryptionKeyVersion, cfg.EncryptionKey.Value())
+					if krErr != nil {
+						return fmt.Errorf("init encryption keyring: %w", krErr)
+					}
+
+					ingester, err = ingest.NewPostgresService(pool, riverClient, keyring, ingest.SourceCacheOptions{
+						TTL:             cfg.SourceCacheTTL,
+						RefreshCooldown: cfg.SourceRefreshCooldown,
+					})
+					if err != nil {
+						return fmt.Errorf("init ingestion service: %w", err)
+					}
+				} else {
+					logger.Warn("BAAS_ENCRYPTION_KEY is unset; POST /v1/ingest/{source_id} will return 503 until configured")
 				}
 
 				readiness = api.ReadinessCheckFunc(func(checkCtx context.Context) error {
@@ -75,8 +98,10 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 
 			apiServer := api.New(api.Options{
-				Logger:    logger,
-				Readiness: readiness,
+				Logger:             logger,
+				Readiness:          readiness,
+				Ingester:           ingester,
+				MaxIngestBodyBytes: cfg.MaxIngestBodyBytes,
 			})
 			httpServer := api.NewHTTPServer(cfg.HTTPAddr, apiServer.Router, cfg)
 
@@ -86,6 +111,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 					slog.String("addr", cfg.HTTPAddr),
 					slog.String("version", buildinfo.Version),
 					slog.Bool("db_configured", pool != nil),
+					slog.Bool("ingest_enabled", ingester != nil),
 				)
 				if serveErr := httpServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 					errCh <- serveErr

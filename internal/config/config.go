@@ -93,26 +93,34 @@ type Config struct {
 	RiverSchema   string
 	RiverPollOnly bool
 
+	EncryptionKey         Secret
+	EncryptionKeyVersion  int32
+	SourceCacheTTL        time.Duration
+	SourceRefreshCooldown time.Duration
+
 	RedisURL Secret
 }
 
 // Defaults returns a Config populated with safe local-development defaults.
 func Defaults() Config {
 	return Config{
-		HTTPAddr:           ":8080",
-		ReadHeaderTimeout:  5 * time.Second,
-		ReadTimeout:        15 * time.Second,
-		WriteTimeout:       30 * time.Second,
-		IdleTimeout:        60 * time.Second,
-		ShutdownTimeout:    15 * time.Second,
-		MaxIngestBodyBytes: 1 << 20, // 1 MiB
-		LogLevel:           "info",
-		LogFormat:          "json",
-		DBSimpleProtocol:   false,
-		DBMaxConns:         20,
-		DBMinConns:         2,
-		RiverSchema:        "river",
-		RiverPollOnly:      false,
+		HTTPAddr:              ":8080",
+		ReadHeaderTimeout:     5 * time.Second,
+		ReadTimeout:           15 * time.Second,
+		WriteTimeout:          30 * time.Second,
+		IdleTimeout:           60 * time.Second,
+		ShutdownTimeout:       15 * time.Second,
+		MaxIngestBodyBytes:    1 << 20, // 1 MiB
+		LogLevel:              "info",
+		LogFormat:             "json",
+		DBSimpleProtocol:      false,
+		DBMaxConns:            20,
+		DBMinConns:            2,
+		RiverSchema:           "river",
+		RiverPollOnly:         false,
+		EncryptionKeyVersion:  1,
+		SourceCacheTTL:        60 * time.Second,
+		SourceRefreshCooldown: 5 * time.Second,
 	}
 }
 
@@ -143,6 +151,9 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if v, ok := lookupNonEmpty(lookup, "BAAS_RIVER_SCHEMA"); ok {
 		cfg.RiverSchema = v
 	}
+	if v, ok := lookupNonEmpty(lookup, "BAAS_ENCRYPTION_KEY"); ok {
+		cfg.EncryptionKey = Secret(v)
+	}
 	if v, ok := lookupNonEmpty(lookup, "BAAS_REDIS_URL"); ok {
 		cfg.RedisURL = Secret(v)
 	}
@@ -158,6 +169,9 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.DBMinConns, err = parseInt32Env(lookup, "BAAS_DB_MIN_CONNS", cfg.DBMinConns); err != nil {
+		return Config{}, err
+	}
+	if cfg.EncryptionKeyVersion, err = parseInt32Env(lookup, "BAAS_ENCRYPTION_KEY_VERSION", cfg.EncryptionKeyVersion); err != nil {
 		return Config{}, err
 	}
 	if cfg.MaxIngestBodyBytes, err = parseInt64Env(lookup, "BAAS_MAX_INGEST_BODY_BYTES", cfg.MaxIngestBodyBytes); err != nil {
@@ -176,6 +190,12 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.ShutdownTimeout, err = parseDurationEnv(lookup, "BAAS_SHUTDOWN_TIMEOUT", cfg.ShutdownTimeout); err != nil {
+		return Config{}, err
+	}
+	if cfg.SourceCacheTTL, err = parseDurationEnv(lookup, "BAAS_SOURCE_CACHE_TTL", cfg.SourceCacheTTL); err != nil {
+		return Config{}, err
+	}
+	if cfg.SourceRefreshCooldown, err = parseDurationEnv(lookup, "BAAS_SOURCE_REFRESH_COOLDOWN", cfg.SourceRefreshCooldown); err != nil {
 		return Config{}, err
 	}
 
@@ -214,6 +234,15 @@ func (c Config) Validate() error {
 	}
 	if !postgresIdentifierPattern.MatchString(c.RiverSchema) {
 		return fmt.Errorf("invalid BAAS_RIVER_SCHEMA %q: must match ^[a-z_][a-z0-9_]*$", c.RiverSchema)
+	}
+	if c.EncryptionKeyVersion <= 0 {
+		return errors.New("BAAS_ENCRYPTION_KEY_VERSION must be positive")
+	}
+	if c.SourceCacheTTL <= 0 {
+		return errors.New("BAAS_SOURCE_CACHE_TTL must be positive")
+	}
+	if c.SourceRefreshCooldown <= 0 {
+		return errors.New("BAAS_SOURCE_REFRESH_COOLDOWN must be positive")
 	}
 	return nil
 }

@@ -12,6 +12,42 @@ import (
 	"github.com/google/uuid"
 )
 
+const clearSecondarySourceSecret = `-- name: ClearSecondarySourceSecret :one
+UPDATE public.sources
+SET
+  secondary_secret_ciphertext = NULL,
+  secondary_key_version = NULL,
+  updated_at = now()
+WHERE id = $1
+RETURNING
+  id,
+  key_version,
+  secondary_key_version,
+  secret_rotated_at,
+  updated_at
+`
+
+type ClearSecondarySourceSecretRow struct {
+	ID                  uuid.UUID  `json:"id"`
+	KeyVersion          int32      `json:"key_version"`
+	SecondaryKeyVersion *int32     `json:"secondary_key_version"`
+	SecretRotatedAt     *time.Time `json:"secret_rotated_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+}
+
+func (q *Queries) ClearSecondarySourceSecret(ctx context.Context, id uuid.UUID) (ClearSecondarySourceSecretRow, error) {
+	row := q.db.QueryRow(ctx, clearSecondarySourceSecret, id)
+	var i ClearSecondarySourceSecretRow
+	err := row.Scan(
+		&i.ID,
+		&i.KeyVersion,
+		&i.SecondaryKeyVersion,
+		&i.SecretRotatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createSource = `-- name: CreateSource :one
 INSERT INTO public.sources (
   id,

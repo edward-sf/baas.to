@@ -81,3 +81,17 @@ RETURNING
   secondary_key_version,
   secret_rotated_at,
   updated_at;
+
+-- name: ClearSecondarySourceSecret :one
+UPDATE public.sources
+SET
+  secondary_secret_ciphertext = NULL,
+  secondary_key_version = NULL,
+  updated_at = now()
+WHERE id = $1
+RETURNING
+  id,
+  key_version,
+  secondary_key_version,
+  secret_rotated_at,
+  updated_at;
