@@ -147,7 +147,7 @@ func (c *RedisChecker) Ready(ctx context.Context) error {
 
 	// Immediately unblock any in-flight read/write if caller cancels ctx early.
 	stopCancel := context.AfterFunc(probeCtx, func() {
-		if setErr := conn.SetDeadline(time.Now()); setErr != nil {
+		if setErr := conn.SetDeadline(time.Unix(1, 0)); setErr != nil {
 			return
 		}
 	})

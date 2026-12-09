@@ -476,7 +476,9 @@ func TestZeroDropIntegration_KillWorkerMidBurstAndRestart(t *testing.T) {
 	// Verify 100% completion across Worker #1 + Worker #2 and full request_id propagation
 	// across API HTTP logs, DB tables, and Worker JSON logs (with zero signature/body leakage).
 	apiLogs := apiLogBuf.String()
-	if bytes.Contains([]byte(apiLogs), []byte("evt_zd_")) || bytes.Contains([]byte(apiLogs), []byte("Stripe-Signature")) {
+	if bytes.Contains([]byte(apiLogs), []byte("evt_zd_")) ||
+		bytes.Contains([]byte(apiLogs), []byte("Stripe-Signature")) ||
+		bytes.Contains([]byte(apiLogs), []byte("v1=")) {
 		t.Fatalf("API logs leaked webhook payload or signature header: %s", apiLogs)
 	}
 
@@ -542,6 +544,25 @@ func TestZeroDropIntegration_DirectListenNotifyWorkerDrain(t *testing.T) {
 		t.Fatalf("client.Start(listen) error = %v", startErr)
 	}
 
+	var (
+		stopOnce sync.Once
+		stopErr  error
+	)
+	stopClient := func() error {
+		stopOnce.Do(func() {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			stopErr = client.Stop(stopCtx)
+		})
+		return stopErr
+	}
+	// Register LIFO cleanup right after Start so LISTEN connection is stopped before appPool.Close().
+	t.Cleanup(func() {
+		if cleanupErr := stopClient(); cleanupErr != nil {
+			t.Logf("cleanup client.Stop(listen): %v", cleanupErr)
+		}
+	})
+
 	rawID, err := db.NewID()
 	if err != nil {
 		t.Fatalf("db.NewID() error = %v", err)
@@ -588,10 +609,8 @@ func TestZeroDropIntegration_DirectListenNotifyWorkerDrain(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if stopErr := client.Stop(stopCtx); stopErr != nil {
-		t.Fatalf("client.Stop(listen) error = %v", stopErr)
+	if err := stopClient(); err != nil {
+		t.Fatalf("client.Stop(listen) error = %v", err)
 	}
 
 	if !bytes.Contains([]byte(logBuf.String()), []byte(`"request_id":"req-listen-notify-01"`)) {
