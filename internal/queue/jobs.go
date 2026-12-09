@@ -51,6 +51,7 @@ func (w NormalizeRawEventWorker) Work(ctx context.Context, job *river.Job[Normal
 		ctx = logging.WithRequestID(ctx, args.RequestID)
 		logger = logger.With(slog.String("request_id", args.RequestID))
 	}
+	ctx = logging.WithLogger(ctx, logger)
 
 	logger.InfoContext(ctx, "normalization job processed",
 		slog.String("tenant_id", args.TenantID.String()),

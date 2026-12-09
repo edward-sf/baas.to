@@ -48,10 +48,19 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 			defer stop()
 
 			var (
-				pool      *pgxpool.Pool
-				readiness api.ReadinessChecker
-				ingester  api.Ingester
+				pool         *pgxpool.Pool
+				readiness    api.ReadinessChecker
+				ingester     api.Ingester
+				redisChecker *probe.RedisChecker
 			)
+
+			// Validate BAAS_REDIS_URL on startup regardless of whether BAAS_DATABASE_URL is configured.
+			if !cfg.RedisURL.IsEmpty() {
+				redisChecker, err = probe.NewRedisChecker(cfg.RedisURL, readinessPingTimeout)
+				if err != nil {
+					return fmt.Errorf("init redis readiness probe: %w", err)
+				}
+			}
 
 			if !cfg.DatabaseURL.IsEmpty() {
 				pool, err = db.NewPool(ctx, db.PoolConfig{
@@ -109,11 +118,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 					},
 				}
 
-				if !cfg.RedisURL.IsEmpty() {
-					redisChecker, redisErr := probe.NewRedisChecker(cfg.RedisURL, readinessPingTimeout)
-					if redisErr != nil {
-						return fmt.Errorf("init redis readiness probe: %w", redisErr)
-					}
+				if redisChecker != nil {
 					checks = append(checks, probe.NamedCheck{
 						Name:  "redis",
 						Check: redisChecker.Ready,
@@ -129,7 +134,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 				Ingester:           ingester,
 				MaxIngestBodyBytes: cfg.MaxIngestBodyBytes,
 			})
-			httpServer := api.NewHTTPServer(cfg.HTTPAddr, apiServer.Router, cfg)
+			httpServer := api.NewHTTPServer(cfg.HTTPAddr, apiServer.Router, cfg, logger)
 
 			errCh := make(chan error, 1)
 			go func() {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRootCommandSubcommands(t *testing.T) {
@@ -121,5 +122,30 @@ func TestResolveMigrationsFSEmbeddedDefault(t *testing.T) {
 	}
 	if err := f.Close(); err != nil {
 		t.Fatalf("close embedded migration file: %v", err)
+	}
+}
+
+func TestServeInvalidRedisURLFailsWithoutDB(t *testing.T) {
+	t.Setenv("BAAS_DATABASE_URL", "")
+	t.Setenv("BAAS_REDIS_URL", "http://127.0.0.1:6379")
+
+	serveCmd := NewRootCmd()
+	serveCmd.SetArgs([]string{"serve"})
+	if err := serveCmd.Execute(); err == nil || !strings.Contains(err.Error(), "init redis readiness probe") {
+		t.Fatalf("serve error = %v, want redis readiness probe validation error", err)
+	}
+}
+
+func TestComputeWorkerShutdownBudgets(t *testing.T) {
+	t.Parallel()
+
+	soft, hard := computeWorkerShutdownBudgets(15 * time.Second)
+	if soft != 10*time.Second || hard != 5*time.Second || soft+hard != 15*time.Second {
+		t.Fatalf("budgets(15s) = (%v, %v), want (10s, 5s)", soft, hard)
+	}
+
+	softShort, hardShort := computeWorkerShutdownBudgets(2 * time.Second)
+	if softShort <= 0 || hardShort <= 0 || softShort+hardShort != 2*time.Second {
+		t.Fatalf("budgets(2s) = (%v, %v), want positive split totaling 2s", softShort, hardShort)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -119,6 +120,9 @@ func TestHardenedRequestIDAndPanicRecovery(t *testing.T) {
 	srv.Router.Get("/test-abort", func(_ http.ResponseWriter, _ *http.Request) {
 		panic(http.ErrAbortHandler)
 	})
+	srv.Router.Get("/test-abort-wrapped", func(_ http.ResponseWriter, _ *http.Request) {
+		panic(fmt.Errorf("synthetic_abort_secret_context: %w", http.ErrAbortHandler))
+	})
 
 	// 1. Valid client X-Request-Id is preserved and echoed.
 	reqValid := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil)
@@ -142,7 +146,7 @@ func TestHardenedRequestIDAndPanicRecovery(t *testing.T) {
 		}
 	}
 
-	// 3. Handler panic returns 500 problem+json, logs structured JSON panic_type, and redacts raw panic value.
+	// 3. Handler panic returns 500 problem+json, logs structured JSON panic_type + panic_site, and redacts raw panic value.
 	logBuf.Reset()
 	reqPanic := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test-panic", nil)
 	reqPanic.Header.Set(RequestIDHeader, "req-panic-check")
@@ -162,20 +166,29 @@ func TestHardenedRequestIDAndPanicRecovery(t *testing.T) {
 	if strings.Contains(logged, "synthetic_secret_panic_value") {
 		t.Fatalf("panic log leaked raw panic value: %s", logged)
 	}
-	if !strings.Contains(logged, `"msg":"http handler panicked"`) || !strings.Contains(logged, `"request_id":"req-panic-check"`) || !strings.Contains(logged, `"panic_type":"string"`) {
+	if !strings.Contains(logged, `"msg":"http handler panicked"`) ||
+		!strings.Contains(logged, `"request_id":"req-panic-check"`) ||
+		!strings.Contains(logged, `"panic_type":"string"`) ||
+		!strings.Contains(logged, `"panic_site":"`) ||
+		!strings.Contains(logged, `api_test.go:`) {
 		t.Fatalf("panic log missing structured JSON fields: %s", logged)
 	}
 
-	// 4. http.ErrAbortHandler must be re-panicked per net/http contract.
-	defer func() {
-		r := recover()
-		err, ok := r.(error)
-		if !ok || !errors.Is(err, http.ErrAbortHandler) {
-			t.Fatalf("recovered %v, want http.ErrAbortHandler", r)
-		}
-	}()
-	reqAbort := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test-abort", nil)
-	srv.Router.ServeHTTP(httptest.NewRecorder(), reqAbort)
+	// 4. Both bare and wrapped http.ErrAbortHandler must re-panic as the bare sentinel
+	// so net/http suppresses stderr logging and never leaks wrapper context.
+	for _, target := range []string{"/test-abort", "/test-abort-wrapped"} {
+		func(path string) {
+			defer func() {
+				r := recover()
+				recErr, ok := r.(error)
+				if !ok || !errors.Is(recErr, http.ErrAbortHandler) || recErr.Error() != http.ErrAbortHandler.Error() {
+					t.Fatalf("%s recovered %v, want bare http.ErrAbortHandler sentinel", path, r)
+				}
+			}()
+			reqAbort := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+			srv.Router.ServeHTTP(httptest.NewRecorder(), reqAbort)
+		}(target)
+	}
 }
 
 func TestRequestLoggerDoesNotLeakAuthHeaders(t *testing.T) {
@@ -237,8 +250,14 @@ func TestOpenAPIJSON(t *testing.T) {
 func TestNewHTTPServerTimeouts(t *testing.T) {
 	t.Parallel()
 
+	var logBuf bytes.Buffer
+	logger, err := logging.New(&logBuf, "info", "json")
+	if err != nil {
+		t.Fatalf("logging.New() error = %v", err)
+	}
+
 	cfg := config.Defaults()
-	httpSrv := NewHTTPServer(cfg.HTTPAddr, http.NotFoundHandler(), cfg)
+	httpSrv := NewHTTPServer(cfg.HTTPAddr, http.NotFoundHandler(), cfg, logger)
 	if httpSrv.ReadHeaderTimeout != cfg.ReadHeaderTimeout {
 		t.Fatalf("ReadHeaderTimeout = %v, want %v", httpSrv.ReadHeaderTimeout, cfg.ReadHeaderTimeout)
 	}
@@ -250,5 +269,12 @@ func TestNewHTTPServerTimeouts(t *testing.T) {
 	}
 	if httpSrv.IdleTimeout != cfg.IdleTimeout {
 		t.Fatalf("IdleTimeout = %v, want %v", httpSrv.IdleTimeout, cfg.IdleTimeout)
+	}
+	if httpSrv.ErrorLog == nil {
+		t.Fatal("httpSrv.ErrorLog = nil, want slog-backed logger")
+	}
+	httpSrv.ErrorLog.Print("synthetic http error")
+	if !strings.Contains(logBuf.String(), `"level":"WARN"`) || !strings.Contains(logBuf.String(), `"msg":"synthetic http error"`) {
+		t.Fatalf("httpSrv.ErrorLog did not emit structured JSON WARN log: %s", logBuf.String())
 	}
 }

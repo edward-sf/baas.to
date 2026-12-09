@@ -17,7 +17,25 @@ import (
 	"github.com/edward-sf/baas.to/internal/queue"
 )
 
-const hardStopGraceTimeout = 5 * time.Second
+const (
+	hardStopGraceTimeout    = 5 * time.Second
+	minWorkerShutdownBudget = 100 * time.Millisecond
+)
+
+// computeWorkerShutdownBudgets splits cfg.ShutdownTimeout so River's SoftStopTimeout
+// escalates running jobs cleanly before the overall Stop context expires, keeping
+// normal graceful drain + hard-stop persistence within the total ShutdownTimeout budget.
+func computeWorkerShutdownBudgets(total time.Duration) (softTimeout, hardBudget time.Duration) {
+	if total <= 0 {
+		total = 15 * time.Second
+	}
+	if total > hardStopGraceTimeout {
+		return total - hardStopGraceTimeout, hardStopGraceTimeout
+	}
+	hardBudget = max(total/4, minWorkerShutdownBudget)
+	softTimeout = max(total-hardBudget, minWorkerShutdownBudget)
+	return softTimeout, hardBudget
+}
 
 func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 	var pollOnly bool
@@ -38,6 +56,10 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			slog.SetDefault(logger)
 
+			if cfg.DBSimpleProtocol && !cfg.RiverPollOnly {
+				logger.Warn("BAAS_DB_SIMPLE_PROTOCOL=true with BAAS_RIVER_POLL_ONLY=false may fail behind transaction poolers; consider --poll-only")
+			}
+
 			parentCtx := cmd.Context()
 			sigCtx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -53,12 +75,14 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			defer pool.Close()
 
-			workers := queue.NewDefaultWorkers()
+			softStopTimeout, hardBudget := computeWorkerShutdownBudgets(cfg.ShutdownTimeout)
+
+			workers := queue.NewDefaultWorkersWithLogger(logger)
 			client, err := queue.NewWorkerClient(pool, workers, queue.Config{
 				Schema:          cfg.RiverSchema,
 				Logger:          logger,
 				PollOnly:        cfg.RiverPollOnly,
-				SoftStopTimeout: cfg.ShutdownTimeout,
+				SoftStopTimeout: softStopTimeout,
 			})
 			if err != nil {
 				return fmt.Errorf("init river worker client: %w", err)
@@ -85,7 +109,7 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 			defer cancel()
 
 			if err := client.Stop(stopCtx); err != nil {
-				hardCtx, hardCancel := context.WithTimeout(context.WithoutCancel(parentCtx), hardStopGraceTimeout)
+				hardCtx, hardCancel := context.WithTimeout(context.WithoutCancel(parentCtx), hardBudget)
 				defer hardCancel()
 				if hardErr := client.StopAndCancel(hardCtx); hardErr != nil {
 					return fmt.Errorf("stop river worker (%w); force stop failed: %w", err, hardErr)

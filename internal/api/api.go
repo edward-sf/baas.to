@@ -139,8 +139,12 @@ func (s *Server) OpenAPIJSON() ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
-// NewHTTPServer builds an *http.Server with explicit timeouts from cfg.
-func NewHTTPServer(addr string, handler http.Handler, cfg config.Config) *http.Server {
+// NewHTTPServer builds an *http.Server with explicit timeouts from cfg and a
+// structured slog-backed ErrorLog so net/http internal warnings never bypass JSON logging.
+func NewHTTPServer(addr string, handler http.Handler, cfg config.Config, logger *slog.Logger) *http.Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &http.Server{
 		Addr:              addr,
 		Handler:           handler,
@@ -148,5 +152,6 @@ func NewHTTPServer(addr string, handler http.Handler, cfg config.Config) *http.S
 		ReadTimeout:       cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       cfg.IdleTimeout,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 }

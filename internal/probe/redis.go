@@ -17,7 +17,10 @@ import (
 	"github.com/edward-sf/baas.to/internal/config"
 )
 
-const defaultRedisProbeTimeout = 3 * time.Second
+const (
+	defaultRedisProbeTimeout = 3 * time.Second
+	maxRESPReplyBytes        = 1024
+)
 
 // RedisConfig holds parsed connection parameters for a RESP PING probe.
 type RedisConfig struct {
@@ -79,8 +82,9 @@ func ParseRedisURL(rawURL config.Secret) (RedisConfig, error) {
 // RedisChecker performs a lightweight RESP AUTH (if configured) + PING check
 // against an optional Valkey / Redis instance with zero external client dependencies.
 type RedisChecker struct {
-	cfg     RedisConfig
-	timeout time.Duration
+	cfg       RedisConfig
+	timeout   time.Duration
+	tlsConfig *tls.Config // package-private hook for unit-testing rediss:// with a test CA
 }
 
 // NewRedisChecker constructs a RedisChecker from a redis:// or rediss:// URL.
@@ -100,6 +104,10 @@ func NewRedisChecker(rawURL config.Secret, timeout time.Duration) (*RedisChecker
 
 // Ready verifies that the Valkey / Redis endpoint accepts connections and replies +PONG.
 func (c *RedisChecker) Ready(ctx context.Context) error {
+	if c == nil {
+		return errors.New("redis checker is nil")
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -109,12 +117,16 @@ func (c *RedisChecker) Ready(ctx context.Context) error {
 		err  error
 	)
 	if c.cfg.UseTLS {
-		tlsDialer := &tls.Dialer{
-			NetDialer: dialer,
-			Config: &tls.Config{
+		tlsCfg := c.tlsConfig
+		if tlsCfg == nil {
+			tlsCfg = &tls.Config{
 				ServerName: c.cfg.HostName,
 				MinVersion: tls.VersionTLS12,
-			},
+			}
+		}
+		tlsDialer := &tls.Dialer{
+			NetDialer: dialer,
+			Config:    tlsCfg,
 		}
 		conn, err = tlsDialer.DialContext(probeCtx, "tcp", c.cfg.Addr)
 	} else {
@@ -133,7 +145,15 @@ func (c *RedisChecker) Ready(ctx context.Context) error {
 		}
 	}
 
-	reader := bufio.NewReaderSize(conn, 256)
+	// Immediately unblock any in-flight read/write if caller cancels ctx early.
+	stopCancel := context.AfterFunc(probeCtx, func() {
+		if setErr := conn.SetDeadline(time.Now()); setErr != nil {
+			return
+		}
+	})
+	defer stopCancel()
+
+	reader := bufio.NewReaderSize(io.LimitReader(conn, maxRESPReplyBytes), 256)
 
 	if !c.cfg.Password.IsEmpty() {
 		var authCmd string
@@ -146,7 +166,7 @@ func (c *RedisChecker) Ready(ctx context.Context) error {
 			return errors.New("redis readiness AUTH write failed")
 		}
 		line, readErr := readRESPLine(reader)
-		if readErr != nil || !strings.HasPrefix(line, "+OK") {
+		if readErr != nil || line != "+OK" {
 			return errors.New("redis readiness AUTH failed")
 		}
 	}
@@ -155,7 +175,7 @@ func (c *RedisChecker) Ready(ctx context.Context) error {
 		return errors.New("redis readiness PING write failed")
 	}
 	line, readErr := readRESPLine(reader)
-	if readErr != nil || !strings.HasPrefix(line, "+PONG") {
+	if readErr != nil || line != "+PONG" {
 		return errors.New("redis readiness PING failed")
 	}
 
@@ -182,5 +202,8 @@ func readRESPLine(r *bufio.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimRight(line, "\r\n"), nil
+	if !strings.HasSuffix(line, "\r\n") {
+		return "", errors.New("malformed RESP line ending")
+	}
+	return strings.TrimSuffix(line, "\r\n"), nil
 }

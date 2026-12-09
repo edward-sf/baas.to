@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -48,6 +50,31 @@ func resolveRequestID(r *http.Request) string {
 	return uuid.New().String()
 }
 
+// panicSite captures the first non-runtime, non-middleware stack frame as
+// "func@file:line" without emitting runtime values or absolute host paths.
+func panicSite() string {
+	var pcs [16]uintptr
+	n := runtime.Callers(2, pcs[:])
+	if n == 0 {
+		return "unknown"
+	}
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		fn := frame.Function
+		if fn != "" &&
+			!strings.HasPrefix(fn, "runtime.") &&
+			!strings.Contains(fn, "requestContextAndLoggingMiddleware") &&
+			!strings.HasSuffix(fn, ".panicSite") {
+			return fmt.Sprintf("%s@%s:%d", path.Base(fn), path.Base(frame.File), frame.Line)
+		}
+		if !more {
+			break
+		}
+	}
+	return "unknown"
+}
+
 // requestContextAndLoggingMiddleware enforces a hardened X-Request-Id on every
 // request/response, attaches a scoped slog.Logger to context, recovers panics
 // cleanly via structured JSON logging (without raw stderr stack dumps or secret leaks),
@@ -69,13 +96,16 @@ func requestContextAndLoggingMiddleware(base *slog.Logger) func(http.Handler) ht
 			defer func() {
 				if rvr := recover(); rvr != nil {
 					if err, ok := rvr.(error); ok && errors.Is(err, http.ErrAbortHandler) {
-						panic(rvr)
+						// Always re-panic the bare sentinel so net/http suppresses stderr logging
+						// even if a handler wrapped http.ErrAbortHandler with extra context.
+						panic(http.ErrAbortHandler)
 					}
-					// Log only panic type (not raw value) to avoid leaking secrets or PII.
-					reqLogger.Error("http handler panicked",
+					// Log only panic type and sanitized code location (never raw panic values).
+					reqLogger.ErrorContext(ctx, "http handler panicked",
 						slog.String("method", r.Method),
 						slog.String("path", r.URL.Path),
 						slog.String("panic_type", fmt.Sprintf("%T", rvr)),
+						slog.String("panic_site", panicSite()),
 					)
 					if ww.Status() == 0 {
 						writeProblem(ww, reqLogger, http.StatusInternalServerError, "Internal Server Error", "internal server error")
@@ -88,7 +118,7 @@ func requestContextAndLoggingMiddleware(base *slog.Logger) func(http.Handler) ht
 				}
 
 				// Never log raw bodies, Authorization headers, or webhook signatures.
-				reqLogger.Info("http request completed",
+				reqLogger.InfoContext(ctx, "http request completed",
 					slog.String("method", r.Method),
 					slog.String("path", r.URL.Path),
 					slog.Int("status", status),

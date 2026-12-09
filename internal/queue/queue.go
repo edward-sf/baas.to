@@ -45,11 +45,17 @@ func (NoopWorker) Work(_ context.Context, _ *river.Job[NoopJobArgs]) error {
 }
 
 // NewDefaultWorkers builds a River Workers bundle pre-populated with baseline
-// system and ingestion workers so River clients always satisfy non-empty bundle validation.
+// system and ingestion workers using the default logger fallback.
 func NewDefaultWorkers() *river.Workers {
+	return NewDefaultWorkersWithLogger(nil)
+}
+
+// NewDefaultWorkersWithLogger builds a River Workers bundle pre-populated with baseline
+// system and ingestion workers wired to the provided slog.Logger.
+func NewDefaultWorkersWithLogger(logger *slog.Logger) *river.Workers {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, NoopWorker{})
-	river.AddWorker(workers, NormalizeRawEventWorker{})
+	river.AddWorker(workers, NormalizeRawEventWorker{Logger: logger})
 	return workers
 }
 

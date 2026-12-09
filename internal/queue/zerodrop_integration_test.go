@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -48,13 +49,15 @@ func (b *syncBuffer) String() string {
 
 type instrumentedNormalizeWorker struct {
 	river.WorkerDefaults[queue.NormalizeRawEventArgs]
-	base       queue.NormalizeRawEventWorker
-	sourceID   uuid.UUID
-	delay      time.Duration
-	started    *atomic.Int32
-	onStart    func()
-	completedM *sync.Mutex
-	completed  map[uuid.UUID]string
+	base           queue.NormalizeRawEventWorker
+	sourceID       uuid.UUID
+	delay          time.Duration
+	started        *atomic.Int32
+	canceled       *atomic.Int32
+	completedCount *atomic.Int32
+	onStart        func()
+	completedM     *sync.Mutex
+	completed      map[uuid.UUID]string
 }
 
 func (w instrumentedNormalizeWorker) NextRetry(_ *river.Job[queue.NormalizeRawEventArgs]) time.Time {
@@ -76,6 +79,9 @@ func (w instrumentedNormalizeWorker) Work(ctx context.Context, job *river.Job[qu
 			defer timer.Stop()
 			select {
 			case <-ctx.Done():
+				if w.canceled != nil {
+					w.canceled.Add(1)
+				}
 				return ctx.Err()
 			case <-timer.C:
 			}
@@ -86,10 +92,15 @@ func (w instrumentedNormalizeWorker) Work(ctx context.Context, job *river.Job[qu
 		return err
 	}
 
-	if isTarget && w.completedM != nil {
-		w.completedM.Lock()
-		w.completed[job.Args.RawEventID] = job.Args.RequestID
-		w.completedM.Unlock()
+	if isTarget {
+		if w.completedCount != nil {
+			w.completedCount.Add(1)
+		}
+		if w.completedM != nil {
+			w.completedM.Lock()
+			w.completed[job.Args.RawEventID] = job.Args.RequestID
+			w.completedM.Unlock()
+		}
 	}
 	return nil
 }
@@ -216,12 +227,15 @@ func TestZeroDropIntegration_KillWorkerMidBurstAndRestart(t *testing.T) {
 		t.Fatalf("CreateSource() error = %v", txErr)
 	}
 
-	// Start Worker #1 (PollOnly: true) with deliberate delay so jobs are mid-flight when killed.
+	// Start Worker #1 (PollOnly: true) with a long per-job delay so jobs remain mid-flight
+	// when StopAndCancel abruptly kills Worker #1 (which cancels ctx immediately).
 	var (
 		workerLogBuf syncBuffer
 		completedMu  sync.Mutex
 		completedMap = make(map[uuid.UUID]string)
 		w1Started    atomic.Int32
+		w1Canceled   atomic.Int32
+		w2Completed  atomic.Int32
 		killTrigger  = make(chan struct{})
 		killOnce     sync.Once
 	)
@@ -235,8 +249,9 @@ func TestZeroDropIntegration_KillWorkerMidBurstAndRestart(t *testing.T) {
 	river.AddWorker(workers1, instrumentedNormalizeWorker{
 		base:     queue.NormalizeRawEventWorker{Logger: workerLogger},
 		sourceID: sourceID,
-		delay:    80 * time.Millisecond,
+		delay:    2 * time.Second,
 		started:  &w1Started,
+		canceled: &w1Canceled,
 		onStart: func() {
 			if w1Started.Load() >= 4 {
 				killOnce.Do(func() { close(killTrigger) })
@@ -271,9 +286,30 @@ func TestZeroDropIntegration_KillWorkerMidBurstAndRestart(t *testing.T) {
 			defer cancel()
 			killDone <- workerClient1.StopAndCancel(killCtx)
 		case <-ctx.Done():
-			killDone <- ctx.Err()
+			killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			killDone <- workerClient1.StopAndCancel(killCtx)
 		}
 	}()
+
+	var (
+		waitKillOnce sync.Once
+		killErr      error
+	)
+	waitKill := func() error {
+		waitKillOnce.Do(func() {
+			killErr = <-killDone
+		})
+		return killErr
+	}
+	// Register LIFO cleanup immediately after Start so Worker #1 and killDone always finish
+	// before setupZeroDropPools's appPool.Close() runs on any early t.Fatalf.
+	t.Cleanup(func() {
+		killOnce.Do(func() { close(killTrigger) })
+		if cleanupErr := waitKill(); cleanupErr != nil {
+			t.Logf("cleanup workerClient1 stop: %v", cleanupErr)
+		}
+	})
 
 	// Send a burst of 40 webhooks concurrently while Worker #1 is killed mid-burst.
 	const burstSize = 40
@@ -334,9 +370,14 @@ func TestZeroDropIntegration_KillWorkerMidBurstAndRestart(t *testing.T) {
 		t.Fatalf("burst send failed: %v", sendErr)
 	}
 
-	// Ensure Worker #1 has been abruptly killed.
-	if killErr := <-killDone; killErr != nil {
-		t.Fatalf("workerClient1.StopAndCancel() error = %v", killErr)
+	// Ensure Worker #1 has been abruptly killed mid-burst.
+	if stopErr := waitKill(); stopErr != nil {
+		t.Fatalf("workerClient1.StopAndCancel() error = %v", stopErr)
+	}
+
+	// Prove Worker #1 was genuinely interrupted mid-flight and jobs remain durable in Postgres.
+	if w1Canceled.Load() == 0 {
+		t.Fatal("expected at least 1 in-flight job on Worker #1 to be interrupted by StopAndCancel")
 	}
 
 	// Verify all 40 events are durably persisted in raw_events and river.river_job with matching request_id.
@@ -356,28 +397,32 @@ func TestZeroDropIntegration_KillWorkerMidBurstAndRestart(t *testing.T) {
 		t.Fatalf("verify raw_events durability failed: %v", txErr)
 	}
 
-	var queuedJobs int
+	var queuedJobs, incompleteBeforeRestart int
 	if scanErr := appPool.QueryRow(
 		ctx,
-		"SELECT count(*) FROM river.river_job WHERE kind = $1 AND args->>'source_id' = $2",
+		"SELECT count(*), count(*) FILTER (WHERE state != 'completed') FROM river.river_job WHERE kind = $1 AND args->>'source_id' = $2",
 		queue.NormalizeRawEventKind,
 		sourceID.String(),
-	).Scan(&queuedJobs); scanErr != nil {
+	).Scan(&queuedJobs, &incompleteBeforeRestart); scanErr != nil {
 		t.Fatalf("count queued river jobs: %v", scanErr)
 	}
 	if queuedJobs != burstSize {
 		t.Fatalf("river.river_job count = %d, want %d", queuedJobs, burstSize)
+	}
+	if incompleteBeforeRestart == 0 {
+		t.Fatal("expected incomplete jobs remaining in river.river_job after Worker #1 kill")
 	}
 
 	// Restart Worker #2 (PollOnly: true) and verify 100% drain to completion.
 	workers2 := river.NewWorkers()
 	river.AddWorker(workers2, queue.NoopWorker{})
 	river.AddWorker(workers2, instrumentedNormalizeWorker{
-		base:       queue.NormalizeRawEventWorker{Logger: workerLogger},
-		sourceID:   sourceID,
-		delay:      0,
-		completedM: &completedMu,
-		completed:  completedMap,
+		base:           queue.NormalizeRawEventWorker{Logger: workerLogger},
+		sourceID:       sourceID,
+		delay:          0,
+		completedCount: &w2Completed,
+		completedM:     &completedMu,
+		completed:      completedMap,
 	})
 
 	workerClient2, err := queue.NewWorkerClient(appPool, workers2, queue.Config{
@@ -395,13 +440,13 @@ func TestZeroDropIntegration_KillWorkerMidBurstAndRestart(t *testing.T) {
 	if startErr := workerClient2.Start(ctx); startErr != nil {
 		t.Fatalf("workerClient2.Start() error = %v", startErr)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if stopErr := workerClient2.Stop(stopCtx); stopErr != nil {
 			t.Errorf("workerClient2.Stop() error = %v", stopErr)
 		}
-	}()
+	})
 
 	deadline := time.Now().Add(15 * time.Second)
 	for {
@@ -423,7 +468,18 @@ func TestZeroDropIntegration_KillWorkerMidBurstAndRestart(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	// Verify 100% completion across Worker #1 + Worker #2 and full request_id propagation in DB + JSON logs.
+	// Prove Worker #2 actually picked up and completed the surviving/retried jobs.
+	if int(w2Completed.Load()) < incompleteBeforeRestart {
+		t.Fatalf("Worker #2 completed %d jobs, want >= %d surviving jobs", w2Completed.Load(), incompleteBeforeRestart)
+	}
+
+	// Verify 100% completion across Worker #1 + Worker #2 and full request_id propagation
+	// across API HTTP logs, DB tables, and Worker JSON logs (with zero signature/body leakage).
+	apiLogs := apiLogBuf.String()
+	if bytes.Contains([]byte(apiLogs), []byte("evt_zd_")) || bytes.Contains([]byte(apiLogs), []byte("Stripe-Signature")) {
+		t.Fatalf("API logs leaked webhook payload or signature header: %s", apiLogs)
+	}
+
 	workerLogs := workerLogBuf.String()
 	completedMu.Lock()
 	defer completedMu.Unlock()
@@ -448,7 +504,11 @@ func TestZeroDropIntegration_KillWorkerMidBurstAndRestart(t *testing.T) {
 			t.Fatalf("river_job.args.request_id = %q, want %q", dbJobReqID, item.requestID)
 		}
 
-		if !bytes.Contains([]byte(workerLogs), []byte(`"request_id":"`+item.requestID+`"`)) {
+		expectedReqIDField := []byte(`"request_id":"` + item.requestID + `"`)
+		if !bytes.Contains([]byte(apiLogs), expectedReqIDField) {
+			t.Fatalf("API JSON logs missing request_id %q", item.requestID)
+		}
+		if !bytes.Contains([]byte(workerLogs), expectedReqIDField) {
 			t.Fatalf("worker JSON logs missing request_id %q", item.requestID)
 		}
 	}
@@ -465,9 +525,7 @@ func TestZeroDropIntegration_DirectListenNotifyWorkerDrain(t *testing.T) {
 	}
 
 	// Verify direct PostgreSQL LISTEN/NOTIFY mode (PollOnly: false) starts, drains, and stops cleanly.
-	workers := river.NewWorkers()
-	river.AddWorker(workers, queue.NoopWorker{})
-	river.AddWorker(workers, queue.NormalizeRawEventWorker{Logger: logger})
+	workers := queue.NewDefaultWorkersWithLogger(logger)
 
 	client, err := queue.NewWorkerClient(appPool, workers, queue.Config{
 		Schema:   db.DefaultRiverSchema,
@@ -488,7 +546,17 @@ func TestZeroDropIntegration_DirectListenNotifyWorkerDrain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("db.NewID() error = %v", err)
 	}
-	if _, insErr := client.Insert(ctx, queue.NormalizeRawEventArgs{
+	tx, err := appPool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("appPool.Begin() error = %v", err)
+	}
+	defer func() {
+		if rbErr := tx.Rollback(ctx); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+			t.Errorf("tx.Rollback() error = %v", rbErr)
+		}
+	}()
+
+	if _, insErr := client.InsertTx(ctx, tx, queue.NormalizeRawEventArgs{
 		TenantID:          uuid.Must(uuid.NewV7()),
 		Environment:       string(db.EnvSandbox),
 		SourceID:          uuid.Must(uuid.NewV7()),
@@ -497,7 +565,10 @@ func TestZeroDropIntegration_DirectListenNotifyWorkerDrain(t *testing.T) {
 		Provider:          ingest.ProviderStripe,
 		RequestID:         "req-listen-notify-01",
 	}, nil); insErr != nil {
-		t.Fatalf("client.Insert() error = %v", insErr)
+		t.Fatalf("client.InsertTx() error = %v", insErr)
+	}
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		t.Fatalf("tx.Commit() error = %v", commitErr)
 	}
 
 	deadline := time.Now().Add(10 * time.Second)
