@@ -1,4 +1,4 @@
-// Package db manages PostgreSQL pgx/v5 connection pools and schema migrations.
+// Package db manages PostgreSQL pgx/v5 connection pools, RLS tenant contexts, and schema migrations.
 package db
 
 import (
@@ -13,6 +13,9 @@ import (
 	"github.com/edward-sf/baas.to/internal/config"
 )
 
+// DefaultConnectTimeout bounds startup TCP connection and ping checks in NewPool.
+const DefaultConnectTimeout = 10 * time.Second
+
 // PoolConfig configures a PostgreSQL pgxpool connection pool.
 type PoolConfig struct {
 	DatabaseURL       config.Secret
@@ -22,6 +25,7 @@ type PoolConfig struct {
 	MaxConnLifetime   time.Duration
 	MaxConnIdleTime   time.Duration
 	HealthCheckPeriod time.Duration
+	ConnectTimeout    time.Duration
 }
 
 // ParsePoolConfig parses and applies PoolConfig settings onto a pgxpool.Config.
@@ -39,6 +43,9 @@ func ParsePoolConfig(cfg PoolConfig) (*pgxpool.Config, error) {
 	}
 	if cfg.MaxConns > 0 && cfg.MinConns > cfg.MaxConns {
 		return nil, errors.New("min conns must not exceed max conns")
+	}
+	if cfg.ConnectTimeout < 0 {
+		return nil, errors.New("connect timeout must not be negative")
 	}
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL.Value())
@@ -65,11 +72,17 @@ func ParsePoolConfig(cfg PoolConfig) (*pgxpool.Config, error) {
 	if cfg.HealthCheckPeriod > 0 {
 		poolCfg.HealthCheckPeriod = cfg.HealthCheckPeriod
 	}
+	if cfg.ConnectTimeout > 0 {
+		poolCfg.ConnConfig.ConnectTimeout = cfg.ConnectTimeout
+	} else if poolCfg.ConnConfig.ConnectTimeout <= 0 {
+		poolCfg.ConnConfig.ConnectTimeout = DefaultConnectTimeout
+	}
 
 	return poolCfg, nil
 }
 
-// NewPool creates and verifies a PostgreSQL connection pool using pgx/v5.
+// NewPool creates and verifies a PostgreSQL connection pool using pgx/v5 with
+// a bounded startup ping timeout.
 func NewPool(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
 	poolCfg, err := ParsePoolConfig(cfg)
 	if err != nil {
@@ -81,7 +94,10 @@ func NewPool(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("create postgres pool: %w", err)
 	}
 
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, poolCfg.ConnConfig.ConnectTimeout)
+	defer cancel()
+
+	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}

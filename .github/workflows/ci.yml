@@ -70,6 +70,68 @@ jobs:
       - name: Check OpenAPI 3.1 schema for drift
         run: make openapi-check
 
+  sqlc:
+    name: sqlc Schema Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install sqlc (verified SHA-256)
+        env:
+          SQLC_VERSION: "1.31.1"
+          SQLC_SHA256: "497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/sqlc.tar.gz" \
+            "https://github.com/sqlc-dev/sqlc/releases/download/v${SQLC_VERSION}/sqlc_${SQLC_VERSION}_linux_amd64.tar.gz"
+          echo "${SQLC_SHA256}  ${RUNNER_TEMP}/sqlc.tar.gz" | sha256sum -c -
+          tar -xz -C "$RUNNER_TEMP/bin" -f "$RUNNER_TEMP/sqlc.tar.gz" sqlc
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/sqlc" version
+
+      - name: Check sqlc generated code for drift
+        run: make sqlc-check
+
+  postgres-rls:
+    name: Postgres RLS Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: baas
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d baas"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Bootstrap baas_migrator and baas_app roles
+        env:
+          PGPASSWORD: postgres_ci_password
+        run: |
+          command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client)
+          psql -h 127.0.0.1 -p 5432 -U postgres -d baas -v ON_ERROR_STOP=1 \
+            -f docker/postgres/init/01-init-roles.sql
+
+      - name: Run baas_app RLS integration tests
+        run: make test-rls
+
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-latest

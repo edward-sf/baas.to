@@ -104,3 +104,22 @@ func TestWorkerAndMigrateMissingEnvErrors(t *testing.T) {
 		t.Fatalf("migrate up with bad dir error = %v, want migrations directory error", err)
 	}
 }
+
+func TestResolveMigrationsFSEmbeddedDefault(t *testing.T) {
+	t.Parallel()
+
+	fsys, label, err := resolveMigrationsFS("")
+	if err != nil {
+		t.Fatalf("resolveMigrationsFS(\"\") error = %v", err)
+	}
+	if label != "embedded" {
+		t.Fatalf("label = %q, want %q", label, "embedded")
+	}
+	f, err := fsys.Open("00001_initial_schema.sql")
+	if err != nil {
+		t.Fatalf("embedded migrations FS missing 00001_initial_schema.sql: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close embedded migration file: %v", err)
+	}
+}

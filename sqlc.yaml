@@ -24,12 +24,12 @@ sql:
               import: "github.com/google/uuid"
               type: "UUID"
               pointer: true
-          - db_type: "pg_catalog.timestamptz"
+          - db_type: "timestamptz"
             nullable: false
             go_type:
               import: "time"
               type: "Time"
-          - db_type: "pg_catalog.timestamptz"
+          - db_type: "timestamptz"
             nullable: true
             go_type:
               import: "time"
