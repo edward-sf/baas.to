@@ -8,3 +8,11 @@ updates:
       - "area:devops"
     commit-message:
       prefix: "ci"
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "area:devops"
+    commit-message:
+      prefix: "chore"

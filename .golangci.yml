@@ -1,0 +1,97 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - depguard
+    - durationcheck
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - unconvert
+    - unparam
+    - usetesting
+    - whitespace
+
+  settings:
+    depguard:
+      rules:
+        forbidden-dependencies:
+          files:
+            - $all
+          deny:
+            - pkg: "gorm.io/gorm"
+              desc: "ORMs are forbidden by ADR-0001 and AGENTS.md; use pgx/v5 and sqlc"
+            - pkg: "entgo.io/ent"
+              desc: "ORMs are forbidden by ADR-0001 and AGENTS.md; use pgx/v5 and sqlc"
+            - pkg: "github.com/jmoiron/sqlx"
+              desc: "sqlx is forbidden by AGENTS.md; use pgx/v5 and sqlc"
+    errcheck:
+      check-type-assertions: true
+      check-blank: true
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - performance
+        - style
+      disabled-checks:
+        - hugeParam
+    gosec:
+      excludes:
+        - G104 # Covered more accurately by errcheck
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: exported
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: unexported-return
+        - name: var-declaration
+
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - unparam
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/edward-sf/baas.to

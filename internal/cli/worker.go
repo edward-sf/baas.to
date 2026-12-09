@@ -1,0 +1,99 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/edward-sf/baas.to/internal/buildinfo"
+	"github.com/edward-sf/baas.to/internal/db"
+	"github.com/edward-sf/baas.to/internal/queue"
+)
+
+const hardStopGraceTimeout = 5 * time.Second
+
+func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
+	var pollOnly bool
+
+	cmd := &cobra.Command{
+		Use:   "worker",
+		Short: "Start the baas River background worker process",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, logger, err := loadConfigAndLogger(rootOpts, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			if cmd.Flags().Changed("poll-only") {
+				cfg.RiverPollOnly = pollOnly
+			}
+			if cfg.DatabaseURL.IsEmpty() {
+				return errors.New("BAAS_DATABASE_URL is required to run baas worker")
+			}
+			slog.SetDefault(logger)
+
+			parentCtx := cmd.Context()
+			sigCtx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			pool, err := db.NewPool(sigCtx, db.PoolConfig{
+				DatabaseURL:    cfg.DatabaseURL,
+				SimpleProtocol: cfg.DBSimpleProtocol,
+				MaxConns:       cfg.DBMaxConns,
+				MinConns:       cfg.DBMinConns,
+			})
+			if err != nil {
+				return fmt.Errorf("connect database: %w", err)
+			}
+			defer pool.Close()
+
+			workers := queue.NewDefaultWorkers()
+			client, err := queue.NewWorkerClient(pool, workers, queue.Config{
+				Schema:          cfg.RiverSchema,
+				Logger:          logger,
+				PollOnly:        cfg.RiverPollOnly,
+				SoftStopTimeout: cfg.ShutdownTimeout,
+			})
+			if err != nil {
+				return fmt.Errorf("init river worker client: %w", err)
+			}
+
+			logger.Info("starting baas worker",
+				slog.String("version", buildinfo.Version),
+				slog.String("river_schema", cfg.RiverSchema),
+				slog.Bool("poll_only", cfg.RiverPollOnly),
+			)
+
+			// Start with non-signal parentCtx so SIGINT/SIGTERM triggers graceful
+			// client.Stop() draining rather than abrupt job cancellation.
+			if err := client.Start(parentCtx); err != nil {
+				return fmt.Errorf("start river worker: %w", err)
+			}
+
+			<-sigCtx.Done()
+			logger.Info("stopping baas worker")
+
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), cfg.ShutdownTimeout)
+			defer cancel()
+
+			if err := client.Stop(stopCtx); err != nil {
+				hardCtx, hardCancel := context.WithTimeout(context.WithoutCancel(parentCtx), hardStopGraceTimeout)
+				defer hardCancel()
+				if hardErr := client.StopAndCancel(hardCtx); hardErr != nil {
+					return fmt.Errorf("stop river worker (%w); force stop failed: %w", err, hardErr)
+				}
+				return fmt.Errorf("graceful stop river worker timed out: %w", err)
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&pollOnly, "poll-only", false, "Disable PostgreSQL LISTEN/NOTIFY for PgBouncer transaction poolers")
+	return cmd
+}
