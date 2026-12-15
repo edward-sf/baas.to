@@ -80,15 +80,17 @@ const (
 	EventAccountUpdated   EventType = "account.updated"
 
 	// Treasury
-	EventTreasuryCreditReceived         EventType = "treasury.credit.received"
-	EventTreasuryDebitReceived          EventType = "treasury.debit.received"
-	EventTreasuryOutboundPaymentCreated EventType = "treasury.outbound_payment.created"
-	EventTreasuryOutboundPaymentPosted  EventType = "treasury.outbound_payment.posted"
-	EventTreasuryOutboundPaymentFailed  EventType = "treasury.outbound_payment.failed"
-	EventTreasuryOutboundPaymentReturn  EventType = "treasury.outbound_payment.returned"
-	EventTreasuryInboundTransferCreated EventType = "treasury.inbound_transfer.created"
-	EventTreasuryInboundTransferSuccess EventType = "treasury.inbound_transfer.succeeded"
-	EventTreasuryInboundTransferFailed  EventType = "treasury.inbound_transfer.failed"
+	EventTreasuryCreditReceived          EventType = "treasury.credit.received"
+	EventTreasuryDebitReceived           EventType = "treasury.debit.received"
+	EventTreasuryOutboundPaymentCreated  EventType = "treasury.outbound_payment.created"
+	EventTreasuryOutboundPaymentPosted   EventType = "treasury.outbound_payment.posted"
+	EventTreasuryOutboundPaymentFailed   EventType = "treasury.outbound_payment.failed"
+	EventTreasuryOutboundPaymentCanceled EventType = "treasury.outbound_payment.canceled"
+	EventTreasuryOutboundPaymentReturn   EventType = "treasury.outbound_payment.returned"
+	EventTreasuryInboundTransferCreated  EventType = "treasury.inbound_transfer.created"
+	EventTreasuryInboundTransferSuccess  EventType = "treasury.inbound_transfer.succeeded"
+	EventTreasuryInboundTransferFailed   EventType = "treasury.inbound_transfer.failed"
+	EventTreasuryInboundTransferCanceled EventType = "treasury.inbound_transfer.canceled"
 
 	// Unclassified fallback for recognized but unmapped provider notifications
 	EventUnclassified EventType = "event.unclassified"

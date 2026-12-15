@@ -1,0 +1,35 @@
+{
+  "id": "evt_syn_ch_succeeded_fee_11",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689700,
+  "livemode": true,
+  "type": "charge.succeeded",
+  "data": {
+    "object": {
+      "id": "ch_syn_fee_011",
+      "object": "charge",
+      "payment_intent": "pi_syn_fee_011",
+      "amount": 10000,
+      "amount_captured": 10000,
+      "amount_refunded": 0,
+      "application_fee_amount": 150,
+      "balance_transaction": {
+        "id": "txn_syn_011",
+        "amount": 10000,
+        "fee": 320,
+        "net": 9680,
+        "currency": "usd"
+      },
+      "currency": "usd",
+      "paid": true,
+      "captured": true,
+      "status": "succeeded",
+      "billing_details": {
+        "email": "synthetic_charge_pii@example.invalid",
+        "name": "Synthetic User"
+      },
+      "created": 1735689700
+    }
+  }
+}

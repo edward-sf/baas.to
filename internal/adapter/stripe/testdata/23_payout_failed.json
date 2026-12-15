@@ -1,0 +1,20 @@
+{
+  "id": "evt_syn_po_failed_23",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689820,
+  "livemode": false,
+  "account": "acct_syn_connect_01",
+  "type": "payout.failed",
+  "data": {
+    "object": {
+      "id": "po_syn_023",
+      "object": "payout",
+      "amount": 45000,
+      "currency": "gbp",
+      "status": "failed",
+      "failure_code": "account_closed",
+      "created": 1735689820
+    }
+  }
+}

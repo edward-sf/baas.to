@@ -1,0 +1,22 @@
+{
+  "id": "evt_syn_pi_connect_fee_07",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689660,
+  "livemode": true,
+  "account": "acct_syn_connect_01",
+  "type": "payment_intent.succeeded",
+  "data": {
+    "object": {
+      "id": "pi_syn_connect_007",
+      "object": "payment_intent",
+      "amount": 10000,
+      "amount_received": 10000,
+      "application_fee_amount": 250,
+      "currency": "usd",
+      "status": "succeeded",
+      "latest_charge": "ch_syn_connect_007",
+      "created": 1735689660
+    }
+  }
+}

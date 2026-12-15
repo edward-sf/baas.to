@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/edward-sf/baas.to/internal/adapter"
+	"github.com/edward-sf/baas.to/internal/adapter/stripe"
 )
 
 const (
@@ -30,8 +31,8 @@ const (
 	// PostgreSQL B-tree primary-key index row size limits (~2704 bytes).
 	MaxExternalEventIDLength = 256
 
-	maxStripeSignatureHeaderBytes = 4096
-	maxStripeV1Signatures         = 16
+	maxStripeSignatureHeaderBytes = stripe.MaxSignatureHeaderBytes
+	maxStripeV1Signatures         = stripe.MaxV1Signatures
 	maxCustomSignatureHeaderBytes = 256
 	maxCustomTimestampHeaderBytes = 64
 	maxScrubbedHeaderValueBytes   = 1024
@@ -123,7 +124,7 @@ func VerifySignature(
 
 	switch provider {
 	case ProviderStripe:
-		return verifyStripeSignature(headers, rawBody, primarySecret, secondarySecret, replayWindow, now)
+		return stripe.VerifySignature(headers, rawBody, primarySecret, secondarySecret, replayWindow, now)
 	case ProviderCustomHMAC:
 		cfg, err := ParseCustomHMACConfig(sourceConfig)
 		if err != nil {
@@ -133,67 +134,6 @@ func VerifySignature(
 	default:
 		return fmt.Errorf("%w: %q", ErrUnsupportedProvider, provider)
 	}
-}
-
-func verifyStripeSignature(
-	headers http.Header,
-	rawBody []byte,
-	primarySecret []byte,
-	secondarySecret []byte,
-	replayWindow time.Duration,
-	now time.Time,
-) error {
-	sigHeader := strings.TrimSpace(headers.Get("Stripe-Signature"))
-	if sigHeader == "" || len(sigHeader) > maxStripeSignatureHeaderBytes {
-		return ErrInvalidSignature
-	}
-
-	var (
-		seenTS bool
-		tsStr  string
-		v1Sigs [][]byte
-	)
-	for part := range strings.SplitSeq(sigHeader, ",") {
-		part = strings.TrimSpace(part)
-		k, v, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
-		switch k {
-		case "t":
-			if seenTS {
-				// Reject duplicate t= fields (including empty t=) to prevent parser ambiguity.
-				return ErrInvalidSignature
-			}
-			seenTS = true
-			tsStr = v
-		case "v1":
-			if len(v1Sigs) >= maxStripeV1Signatures {
-				return ErrInvalidSignature
-			}
-			decoded, err := hex.DecodeString(v)
-			if err != nil || len(decoded) != sha256.Size {
-				continue
-			}
-			v1Sigs = append(v1Sigs, decoded)
-		}
-	}
-
-	if tsStr == "" || len(v1Sigs) == 0 {
-		return ErrInvalidSignature
-	}
-
-	unixSec, err := strconv.ParseInt(tsStr, 10, 64)
-	if err != nil || unixSec <= 0 {
-		return ErrInvalidSignature
-	}
-
-	if !matchAnySecretHMAC(tsStr, rawBody, v1Sigs, primarySecret, secondarySecret) {
-		return ErrInvalidSignature
-	}
-	return checkReplayWindow(time.Unix(unixSec, 0), replayWindow, now)
 }
 
 func verifyCustomHMACSignature(
@@ -284,9 +224,7 @@ func computeTimestampedHMAC(secret []byte, timestamp string, rawBody []byte) []b
 // ComputeStripeSignatureHeader generates a valid Stripe-Signature header value
 // for tests and CLI simulation tooling.
 func ComputeStripeSignatureHeader(secret []byte, timestamp time.Time, rawBody []byte) string {
-	ts := strconv.FormatInt(timestamp.Unix(), 10)
-	sig := computeTimestampedHMAC(secret, ts, rawBody)
-	return fmt.Sprintf("t=%s,v1=%s", ts, hex.EncodeToString(sig))
+	return stripe.ComputeSignatureHeader(secret, timestamp, rawBody)
 }
 
 // ComputeCustomHMACSignature generates a hex-encoded timestamped HMAC-SHA256

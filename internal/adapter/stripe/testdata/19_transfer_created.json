@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_tr_created_19",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689780,
+  "livemode": true,
+  "type": "transfer.created",
+  "data": {
+    "object": {
+      "id": "tr_syn_019",
+      "object": "transfer",
+      "amount": 8500,
+      "amount_reversed": 0,
+      "currency": "usd",
+      "destination": "acct_syn_dest_01",
+      "reversed": false,
+      "transfer_group": "order_syn_19",
+      "created": 1735689780
+    }
+  }
+}

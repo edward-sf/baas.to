@@ -1,0 +1,19 @@
+{
+  "id": "evt_syn_pi_jpy_05",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689640,
+  "livemode": true,
+  "type": "payment_intent.succeeded",
+  "data": {
+    "object": {
+      "id": "pi_syn_jpy_005",
+      "object": "payment_intent",
+      "amount": 1500,
+      "amount_received": 1500,
+      "currency": "jpy",
+      "status": "succeeded",
+      "created": 1735689640
+    }
+  }
+}

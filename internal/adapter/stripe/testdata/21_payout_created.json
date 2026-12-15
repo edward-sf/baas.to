@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_po_created_21",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689800,
+  "livemode": true,
+  "account": "acct_syn_connect_01",
+  "type": "payout.created",
+  "data": {
+    "object": {
+      "id": "po_syn_021",
+      "object": "payout",
+      "amount": 120000,
+      "currency": "gbp",
+      "status": "pending",
+      "method": "standard",
+      "type": "bank_account",
+      "created": 1735689800
+    }
+  }
+}

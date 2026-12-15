@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_obp_posted_28",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689870,
+  "livemode": true,
+  "account": "acct_syn_treasury_01",
+  "type": "treasury.outbound_payment.posted",
+  "data": {
+    "object": {
+      "id": "obp_syn_027",
+      "object": "treasury.outbound_payment",
+      "amount": 180000,
+      "currency": "usd",
+      "financial_account": "fa_syn_001",
+      "status": "posted",
+      "network": "ach",
+      "created": 1735689870
+    }
+  }
+}

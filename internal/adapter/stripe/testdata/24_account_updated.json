@@ -1,0 +1,26 @@
+{
+  "id": "evt_syn_acct_updated_24",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689830,
+  "livemode": true,
+  "account": "acct_syn_connect_01",
+  "type": "account.updated",
+  "data": {
+    "object": {
+      "id": "acct_syn_connect_01",
+      "object": "account",
+      "type": "express",
+      "country": "US",
+      "default_currency": "usd",
+      "charges_enabled": true,
+      "payouts_enabled": true,
+      "details_submitted": true,
+      "email": "synthetic_owner_pii@example.invalid",
+      "business_profile": {
+        "name": "Synthetic Merchant LLC"
+      },
+      "created": 1735689830
+    }
+  }
+}
