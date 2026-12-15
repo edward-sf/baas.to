@@ -5,6 +5,7 @@
 package sqlcgen
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,54 +28,93 @@ type ApiKey struct {
 }
 
 type CanonicalEvent struct {
-	ID                uuid.UUID `json:"id"`
-	TenantID          uuid.UUID `json:"tenant_id"`
-	Environment       string    `json:"environment"`
-	SourceID          uuid.UUID `json:"source_id"`
-	RawEventID        uuid.UUID `json:"raw_event_id"`
-	RawEventCreatedAt time.Time `json:"raw_event_created_at"`
-	Provider          string    `json:"provider"`
-	ProviderEventType string    `json:"provider_event_type"`
-	ExternalEventID   string    `json:"external_event_id"`
-	EventType         string    `json:"event_type"`
-	ExternalObjectID  string    `json:"external_object_id"`
-	OccurredAt        time.Time `json:"occurred_at"`
-	Data              []byte    `json:"data"`
-	Metadata          []byte    `json:"metadata"`
-	CreatedAt         time.Time `json:"created_at"`
+	ID                uuid.UUID       `json:"id"`
+	TenantID          uuid.UUID       `json:"tenant_id"`
+	Environment       string          `json:"environment"`
+	SourceID          uuid.UUID       `json:"source_id"`
+	RawEventID        uuid.UUID       `json:"raw_event_id"`
+	RawEventCreatedAt time.Time       `json:"raw_event_created_at"`
+	Provider          string          `json:"provider"`
+	ProviderEventType string          `json:"provider_event_type"`
+	ExternalEventID   string          `json:"external_event_id"`
+	EventType         string          `json:"event_type"`
+	ExternalObjectID  string          `json:"external_object_id"`
+	OccurredAt        time.Time       `json:"occurred_at"`
+	Data              json.RawMessage `json:"data"`
+	Metadata          json.RawMessage `json:"metadata"`
+	CreatedAt         time.Time       `json:"created_at"`
+}
+
+type DeadLetterEvent struct {
+	ID                   uuid.UUID  `json:"id"`
+	TenantID             uuid.UUID  `json:"tenant_id"`
+	Environment          string     `json:"environment"`
+	RouteID              uuid.UUID  `json:"route_id"`
+	CanonicalEventID     uuid.UUID  `json:"canonical_event_id"`
+	LastAttemptID        *uuid.UUID `json:"last_attempt_id"`
+	LastAttemptCreatedAt *time.Time `json:"last_attempt_created_at"`
+	Reason               string     `json:"reason"`
+	Status               string     `json:"status"`
+	AttemptCount         int32      `json:"attempt_count"`
+	LastHttpStatus       *int32     `json:"last_http_status"`
+	LastError            string     `json:"last_error"`
+	ReplayCount          int32      `json:"replay_count"`
+	ReplayedAt           *time.Time `json:"replayed_at"`
+	ResolvedAt           *time.Time `json:"resolved_at"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+}
+
+type DeliveryAttempt struct {
+	ID               uuid.UUID `json:"id"`
+	CreatedAt        time.Time `json:"created_at"`
+	TenantID         uuid.UUID `json:"tenant_id"`
+	Environment      string    `json:"environment"`
+	RouteID          uuid.UUID `json:"route_id"`
+	CanonicalEventID uuid.UUID `json:"canonical_event_id"`
+	DeliveryID       uuid.UUID `json:"delivery_id"`
+	IdempotencyKey   string    `json:"idempotency_key"`
+	AttemptNumber    int32     `json:"attempt_number"`
+	Status           string    `json:"status"`
+	HttpStatus       *int32    `json:"http_status"`
+	LatencyMs        int32     `json:"latency_ms"`
+	ErrorCode        string    `json:"error_code"`
+	ErrorMessage     string    `json:"error_message"`
+	ResponseSnippet  string    `json:"response_snippet"`
+	IsReplay         bool      `json:"is_replay"`
 }
 
 type LedgerEntry struct {
-	ID               uuid.UUID `json:"id"`
-	TenantID         uuid.UUID `json:"tenant_id"`
-	Environment      string    `json:"environment"`
-	SourceID         uuid.UUID `json:"source_id"`
-	CanonicalEventID uuid.UUID `json:"canonical_event_id"`
-	ExternalObjectID string    `json:"external_object_id"`
-	EntryType        string    `json:"entry_type"`
-	Direction        string    `json:"direction"`
-	AmountMinor      int64     `json:"amount_minor"`
-	Currency         string    `json:"currency"`
-	Status           string    `json:"status"`
-	OccurredAt       time.Time `json:"occurred_at"`
-	Metadata         []byte    `json:"metadata"`
-	CreatedAt        time.Time `json:"created_at"`
+	ID               uuid.UUID       `json:"id"`
+	TenantID         uuid.UUID       `json:"tenant_id"`
+	Environment      string          `json:"environment"`
+	SourceID         uuid.UUID       `json:"source_id"`
+	CanonicalEventID uuid.UUID       `json:"canonical_event_id"`
+	ExternalObjectID string          `json:"external_object_id"`
+	EntryType        string          `json:"entry_type"`
+	Direction        string          `json:"direction"`
+	AmountMinor      int64           `json:"amount_minor"`
+	Currency         string          `json:"currency"`
+	Status           string          `json:"status"`
+	OccurredAt       time.Time       `json:"occurred_at"`
+	Metadata         json.RawMessage `json:"metadata"`
+	CreatedAt        time.Time       `json:"created_at"`
 }
 
 type RawEvent struct {
-	ID                uuid.UUID `json:"id"`
-	CreatedAt         time.Time `json:"created_at"`
-	TenantID          uuid.UUID `json:"tenant_id"`
-	Environment       string    `json:"environment"`
-	SourceID          uuid.UUID `json:"source_id"`
-	ExternalEventID   string    `json:"external_event_id"`
-	Provider          string    `json:"provider"`
-	ProviderEventType string    `json:"provider_event_type"`
-	Headers           []byte    `json:"headers"`
-	Payload           []byte    `json:"payload"`
-	PayloadSha256     []byte    `json:"payload_sha256"`
-	ContentType       string    `json:"content_type"`
-	RequestID         string    `json:"request_id"`
+	ID                uuid.UUID       `json:"id"`
+	CreatedAt         time.Time       `json:"created_at"`
+	TenantID          uuid.UUID       `json:"tenant_id"`
+	Environment       string          `json:"environment"`
+	SourceID          uuid.UUID       `json:"source_id"`
+	ExternalEventID   string          `json:"external_event_id"`
+	Provider          string          `json:"provider"`
+	ProviderEventType string          `json:"provider_event_type"`
+	Headers           json.RawMessage `json:"headers"`
+	Payload           []byte          `json:"payload"`
+	PayloadSha256     []byte          `json:"payload_sha256"`
+	ContentType       string          `json:"content_type"`
+	RequestID         string          `json:"request_id"`
 }
 
 type RawEventDedup struct {
@@ -86,22 +126,51 @@ type RawEventDedup struct {
 	ReceivedAt      time.Time `json:"received_at"`
 }
 
+type Route struct {
+	ID                                uuid.UUID       `json:"id"`
+	TenantID                          uuid.UUID       `json:"tenant_id"`
+	Environment                       string          `json:"environment"`
+	Name                              string          `json:"name"`
+	TargetUrl                         string          `json:"target_url"`
+	Status                            string          `json:"status"`
+	PayloadFormat                     string          `json:"payload_format"`
+	Filter                            json.RawMessage `json:"filter"`
+	Headers                           json.RawMessage `json:"headers"`
+	SigningSecretCiphertext           []byte          `json:"signing_secret_ciphertext"`
+	KeyVersion                        int32           `json:"key_version"`
+	SecondarySecretCiphertext         []byte          `json:"secondary_secret_ciphertext"`
+	SecondaryKeyVersion               *int32          `json:"secondary_key_version"`
+	SecretRotatedAt                   *time.Time      `json:"secret_rotated_at"`
+	MaxAttempts                       int32           `json:"max_attempts"`
+	TimeoutMs                         int32           `json:"timeout_ms"`
+	BackoffInitialMs                  int32           `json:"backoff_initial_ms"`
+	BackoffMaxMs                      int32           `json:"backoff_max_ms"`
+	RateLimitPerSec                   int32           `json:"rate_limit_per_sec"`
+	RateLimitBurst                    int32           `json:"rate_limit_burst"`
+	CircuitBreakerEnabled             bool            `json:"circuit_breaker_enabled"`
+	CircuitBreakerFailureThreshold    int32           `json:"circuit_breaker_failure_threshold"`
+	CircuitBreakerOpenSeconds         int32           `json:"circuit_breaker_open_seconds"`
+	CircuitBreakerHalfOpenMaxRequests int32           `json:"circuit_breaker_half_open_max_requests"`
+	CreatedAt                         time.Time       `json:"created_at"`
+	UpdatedAt                         time.Time       `json:"updated_at"`
+}
+
 type Source struct {
-	ID                        uuid.UUID  `json:"id"`
-	TenantID                  uuid.UUID  `json:"tenant_id"`
-	Environment               string     `json:"environment"`
-	Name                      string     `json:"name"`
-	Provider                  string     `json:"provider"`
-	Status                    string     `json:"status"`
-	SigningSecretCiphertext   []byte     `json:"signing_secret_ciphertext"`
-	KeyVersion                int32      `json:"key_version"`
-	SecondarySecretCiphertext []byte     `json:"secondary_secret_ciphertext"`
-	SecondaryKeyVersion       *int32     `json:"secondary_key_version"`
-	SecretRotatedAt           *time.Time `json:"secret_rotated_at"`
-	ReplayWindowSeconds       int32      `json:"replay_window_seconds"`
-	Config                    []byte     `json:"config"`
-	CreatedAt                 time.Time  `json:"created_at"`
-	UpdatedAt                 time.Time  `json:"updated_at"`
+	ID                        uuid.UUID       `json:"id"`
+	TenantID                  uuid.UUID       `json:"tenant_id"`
+	Environment               string          `json:"environment"`
+	Name                      string          `json:"name"`
+	Provider                  string          `json:"provider"`
+	Status                    string          `json:"status"`
+	SigningSecretCiphertext   []byte          `json:"signing_secret_ciphertext"`
+	KeyVersion                int32           `json:"key_version"`
+	SecondarySecretCiphertext []byte          `json:"secondary_secret_ciphertext"`
+	SecondaryKeyVersion       *int32          `json:"secondary_key_version"`
+	SecretRotatedAt           *time.Time      `json:"secret_rotated_at"`
+	ReplayWindowSeconds       int32           `json:"replay_window_seconds"`
+	Config                    json.RawMessage `json:"config"`
+	CreatedAt                 time.Time       `json:"created_at"`
+	UpdatedAt                 time.Time       `json:"updated_at"`
 }
 
 type Tenant struct {
@@ -114,22 +183,22 @@ type Tenant struct {
 }
 
 type Transaction struct {
-	ID                   uuid.UUID `json:"id"`
-	TenantID             uuid.UUID `json:"tenant_id"`
-	Environment          string    `json:"environment"`
-	SourceID             uuid.UUID `json:"source_id"`
-	Provider             string    `json:"provider"`
-	ExternalObjectID     string    `json:"external_object_id"`
-	Direction            string    `json:"direction"`
-	AmountMinor          int64     `json:"amount_minor"`
-	Currency             string    `json:"currency"`
-	Status               string    `json:"status"`
-	RefundedAmountMinor  int64     `json:"refunded_amount_minor"`
-	DisputedAmountMinor  int64     `json:"disputed_amount_minor"`
-	LastCanonicalEventID uuid.UUID `json:"last_canonical_event_id"`
-	FirstOccurredAt      time.Time `json:"first_occurred_at"`
-	LastOccurredAt       time.Time `json:"last_occurred_at"`
-	Metadata             []byte    `json:"metadata"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	ID                   uuid.UUID       `json:"id"`
+	TenantID             uuid.UUID       `json:"tenant_id"`
+	Environment          string          `json:"environment"`
+	SourceID             uuid.UUID       `json:"source_id"`
+	Provider             string          `json:"provider"`
+	ExternalObjectID     string          `json:"external_object_id"`
+	Direction            string          `json:"direction"`
+	AmountMinor          int64           `json:"amount_minor"`
+	Currency             string          `json:"currency"`
+	Status               string          `json:"status"`
+	RefundedAmountMinor  int64           `json:"refunded_amount_minor"`
+	DisputedAmountMinor  int64           `json:"disputed_amount_minor"`
+	LastCanonicalEventID uuid.UUID       `json:"last_canonical_event_id"`
+	FirstOccurredAt      time.Time       `json:"first_occurred_at"`
+	LastOccurredAt       time.Time       `json:"last_occurred_at"`
+	Metadata             json.RawMessage `json:"metadata"`
+	CreatedAt            time.Time       `json:"created_at"`
+	UpdatedAt            time.Time       `json:"updated_at"`
 }

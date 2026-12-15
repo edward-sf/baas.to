@@ -22,6 +22,7 @@ import (
 	"github.com/edward-sf/baas.to/internal/ledger"
 	"github.com/edward-sf/baas.to/internal/probe"
 	"github.com/edward-sf/baas.to/internal/queue"
+	"github.com/edward-sf/baas.to/internal/routing"
 )
 
 const readinessPingTimeout = 3 * time.Second
@@ -54,6 +55,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 				ingester      api.Ingester
 				authenticator api.KeyAuthenticator
 				ledgerStore   ledger.QueryStore
+				routingStore  routing.Store
 				redisChecker  *probe.RedisChecker
 			)
 
@@ -95,10 +97,11 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 					return fmt.Errorf("init river client: %w", riverErr)
 				}
 
+				var keyring *crypto.Keyring
 				if !cfg.EncryptionKey.IsEmpty() {
-					keyring, krErr := crypto.NewSingleKeyring(cfg.EncryptionKeyVersion, cfg.EncryptionKey.Value())
-					if krErr != nil {
-						return fmt.Errorf("init encryption keyring: %w", krErr)
+					keyring, err = crypto.NewSingleKeyring(cfg.EncryptionKeyVersion, cfg.EncryptionKey.Value())
+					if err != nil {
+						return fmt.Errorf("init encryption keyring: %w", err)
 					}
 
 					ingester, err = ingest.NewPostgresService(pool, riverClient, keyring, ingest.SourceCacheOptions{
@@ -109,7 +112,12 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 						return fmt.Errorf("init ingestion service: %w", err)
 					}
 				} else {
-					logger.Warn("BAAS_ENCRYPTION_KEY is unset; POST /v1/ingest/{source_id} and /readyz will return 503 until configured")
+					logger.Warn("BAAS_ENCRYPTION_KEY is unset; POST /v1/ingest/{source_id}, POST /v1/routes, and /readyz will return 503 until configured")
+				}
+
+				routingStore, err = routing.NewPostgresStore(pool, keyring)
+				if err != nil {
+					return fmt.Errorf("init routing store: %w", err)
 				}
 
 				checks := []probe.NamedCheck{
@@ -146,6 +154,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 				Ingester:           ingester,
 				Authenticator:      authenticator,
 				Ledger:             ledgerStore,
+				Routing:            routingStore,
 				MaxIngestBodyBytes: cfg.MaxIngestBodyBytes,
 			})
 			httpServer := api.NewHTTPServer(cfg.HTTPAddr, apiServer.Router, cfg, logger)

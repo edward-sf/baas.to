@@ -15,13 +15,14 @@ import (
 	"github.com/edward-sf/baas.to/internal/config"
 	"github.com/edward-sf/baas.to/internal/ledger"
 	"github.com/edward-sf/baas.to/internal/logging"
+	"github.com/edward-sf/baas.to/internal/routing"
 )
 
 const (
 	// APITitle is the OpenAPI 3.1 document title.
 	APITitle = "baas.to API"
 	// APIVersion is the stable OpenAPI specification version.
-	APIVersion = "0.2.0"
+	APIVersion = "0.3.0"
 )
 
 // ReadinessChecker verifies whether backend dependencies (e.g., PostgreSQL, optional Valkey/Redis)
@@ -45,6 +46,7 @@ type Options struct {
 	Ingester           Ingester
 	Authenticator      KeyAuthenticator
 	Ledger             ledger.QueryStore
+	Routing            routing.Store
 	MaxIngestBodyBytes int64
 }
 
@@ -77,7 +79,7 @@ func New(opts Options) *Server {
 
 	r := chi.NewRouter()
 	r.Use(requestContextAndLoggingMiddleware(logger))
-	r.Use(ledgerReadAuthMiddleware(opts.Authenticator))
+	r.Use(apiAuthMiddleware(opts.Authenticator))
 
 	humaCfg := huma.DefaultConfig(APITitle, APIVersion)
 	humaCfg.Info.Description = "Open-source financial webhook hub with zero-drop Postgres ingestion, canonical ledger recording, and SSRF-safe fan-out routing."
@@ -92,6 +94,7 @@ func New(opts Options) *Server {
 	s.registerSystemRoutes(opts.Readiness)
 	s.registerIngestRoute(opts.Ingester, opts.MaxIngestBodyBytes)
 	s.registerLedgerRoutes(opts.Ledger)
+	s.registerRoutingRoutes(opts.Routing)
 
 	return s
 }

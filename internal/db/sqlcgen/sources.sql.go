@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -81,34 +82,34 @@ RETURNING
 `
 
 type CreateSourceParams struct {
-	ID                        uuid.UUID `json:"id"`
-	TenantID                  uuid.UUID `json:"tenant_id"`
-	Environment               string    `json:"environment"`
-	Name                      string    `json:"name"`
-	Provider                  string    `json:"provider"`
-	Status                    string    `json:"status"`
-	SigningSecretCiphertext   []byte    `json:"signing_secret_ciphertext"`
-	KeyVersion                int32     `json:"key_version"`
-	SecondarySecretCiphertext []byte    `json:"secondary_secret_ciphertext"`
-	SecondaryKeyVersion       *int32    `json:"secondary_key_version"`
-	ReplayWindowSeconds       int32     `json:"replay_window_seconds"`
-	Config                    []byte    `json:"config"`
+	ID                        uuid.UUID       `json:"id"`
+	TenantID                  uuid.UUID       `json:"tenant_id"`
+	Environment               string          `json:"environment"`
+	Name                      string          `json:"name"`
+	Provider                  string          `json:"provider"`
+	Status                    string          `json:"status"`
+	SigningSecretCiphertext   []byte          `json:"signing_secret_ciphertext"`
+	KeyVersion                int32           `json:"key_version"`
+	SecondarySecretCiphertext []byte          `json:"secondary_secret_ciphertext"`
+	SecondaryKeyVersion       *int32          `json:"secondary_key_version"`
+	ReplayWindowSeconds       int32           `json:"replay_window_seconds"`
+	Config                    json.RawMessage `json:"config"`
 }
 
 type CreateSourceRow struct {
-	ID                  uuid.UUID  `json:"id"`
-	TenantID            uuid.UUID  `json:"tenant_id"`
-	Environment         string     `json:"environment"`
-	Name                string     `json:"name"`
-	Provider            string     `json:"provider"`
-	Status              string     `json:"status"`
-	KeyVersion          int32      `json:"key_version"`
-	SecondaryKeyVersion *int32     `json:"secondary_key_version"`
-	SecretRotatedAt     *time.Time `json:"secret_rotated_at"`
-	ReplayWindowSeconds int32      `json:"replay_window_seconds"`
-	Config              []byte     `json:"config"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	ID                  uuid.UUID       `json:"id"`
+	TenantID            uuid.UUID       `json:"tenant_id"`
+	Environment         string          `json:"environment"`
+	Name                string          `json:"name"`
+	Provider            string          `json:"provider"`
+	Status              string          `json:"status"`
+	KeyVersion          int32           `json:"key_version"`
+	SecondaryKeyVersion *int32          `json:"secondary_key_version"`
+	SecretRotatedAt     *time.Time      `json:"secret_rotated_at"`
+	ReplayWindowSeconds int32           `json:"replay_window_seconds"`
+	Config              json.RawMessage `json:"config"`
+	CreatedAt           time.Time       `json:"created_at"`
+	UpdatedAt           time.Time       `json:"updated_at"`
 }
 
 func (q *Queries) CreateSource(ctx context.Context, arg CreateSourceParams) (CreateSourceRow, error) {
@@ -165,19 +166,19 @@ WHERE id = $1
 `
 
 type GetSourceByIDRow struct {
-	ID                  uuid.UUID  `json:"id"`
-	TenantID            uuid.UUID  `json:"tenant_id"`
-	Environment         string     `json:"environment"`
-	Name                string     `json:"name"`
-	Provider            string     `json:"provider"`
-	Status              string     `json:"status"`
-	KeyVersion          int32      `json:"key_version"`
-	SecondaryKeyVersion *int32     `json:"secondary_key_version"`
-	SecretRotatedAt     *time.Time `json:"secret_rotated_at"`
-	ReplayWindowSeconds int32      `json:"replay_window_seconds"`
-	Config              []byte     `json:"config"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	ID                  uuid.UUID       `json:"id"`
+	TenantID            uuid.UUID       `json:"tenant_id"`
+	Environment         string          `json:"environment"`
+	Name                string          `json:"name"`
+	Provider            string          `json:"provider"`
+	Status              string          `json:"status"`
+	KeyVersion          int32           `json:"key_version"`
+	SecondaryKeyVersion *int32          `json:"secondary_key_version"`
+	SecretRotatedAt     *time.Time      `json:"secret_rotated_at"`
+	ReplayWindowSeconds int32           `json:"replay_window_seconds"`
+	Config              json.RawMessage `json:"config"`
+	CreatedAt           time.Time       `json:"created_at"`
+	UpdatedAt           time.Time       `json:"updated_at"`
 }
 
 func (q *Queries) GetSourceByID(ctx context.Context, id uuid.UUID) (GetSourceByIDRow, error) {
@@ -221,19 +222,19 @@ ORDER BY created_at DESC, id DESC
 `
 
 type ListSourcesRow struct {
-	ID                  uuid.UUID  `json:"id"`
-	TenantID            uuid.UUID  `json:"tenant_id"`
-	Environment         string     `json:"environment"`
-	Name                string     `json:"name"`
-	Provider            string     `json:"provider"`
-	Status              string     `json:"status"`
-	KeyVersion          int32      `json:"key_version"`
-	SecondaryKeyVersion *int32     `json:"secondary_key_version"`
-	SecretRotatedAt     *time.Time `json:"secret_rotated_at"`
-	ReplayWindowSeconds int32      `json:"replay_window_seconds"`
-	Config              []byte     `json:"config"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	ID                  uuid.UUID       `json:"id"`
+	TenantID            uuid.UUID       `json:"tenant_id"`
+	Environment         string          `json:"environment"`
+	Name                string          `json:"name"`
+	Provider            string          `json:"provider"`
+	Status              string          `json:"status"`
+	KeyVersion          int32           `json:"key_version"`
+	SecondaryKeyVersion *int32          `json:"secondary_key_version"`
+	SecretRotatedAt     *time.Time      `json:"secret_rotated_at"`
+	ReplayWindowSeconds int32           `json:"replay_window_seconds"`
+	Config              json.RawMessage `json:"config"`
+	CreatedAt           time.Time       `json:"created_at"`
+	UpdatedAt           time.Time       `json:"updated_at"`
 }
 
 func (q *Queries) ListSources(ctx context.Context) ([]ListSourcesRow, error) {
