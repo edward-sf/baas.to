@@ -255,4 +255,19 @@ func TestExtractEventMetadataAndScrubHeaders(t *testing.T) {
 			t.Fatalf("ScrubHeaders leaked forbidden/invalid header %q: %+v", forbidden, parsed)
 		}
 	}
+
+	// Guardrail against allowlist drift: every header persisted by ScrubHeaders must be
+	// rejected as a custom_hmac signature_header so raw HMAC digests are never stored.
+	for _, hdr := range allowedHeaderKeys {
+		cfgBytes, mErr := json.Marshal(map[string]string{
+			"signature_header": hdr,
+			"timestamp_header": "",
+		})
+		if mErr != nil {
+			t.Fatalf("marshal config for %q: %v", hdr, mErr)
+		}
+		if _, cfgErr := ParseCustomHMACConfig(cfgBytes); cfgErr == nil {
+			t.Fatalf("ParseCustomHMACConfig accepted ScrubHeaders allowlisted header %q as signature_header", hdr)
+		}
+	}
 }

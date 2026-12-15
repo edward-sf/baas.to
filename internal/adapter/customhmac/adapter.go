@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -141,7 +140,7 @@ func (Adapter) ClassifyEvent(_ context.Context, input adapter.ClassifyInput) (ad
 		if decErr != nil {
 			return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, decErr)
 		}
-		bodyType, typeErr := resolveEventType(cfg, input.Headers, doc)
+		bodyType, typeErr := resolveEventType(cfg, nil, doc)
 		if typeErr != nil {
 			return adapter.EventClassification{}, typeErr
 		}
@@ -166,7 +165,7 @@ func (Adapter) ClassifyEvent(_ context.Context, input adapter.ClassifyInput) (ad
 			if decErr != nil {
 				return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, decErr)
 			}
-			extractedType, typeErr := resolveEventType(cfg, input.Headers, doc)
+			extractedType, typeErr := resolveEventType(cfg, nil, doc)
 			if typeErr != nil {
 				return adapter.EventClassification{}, typeErr
 			}
@@ -713,7 +712,7 @@ func parseOccurredAtValue(val any) (time.Time, error) {
 			}
 			return utc, nil
 		}
-		if unixVal, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		if unixVal, err := domain.ParseAmountMinorJSON(json.Number(trimmed)); err == nil {
 			return unixToTime(unixVal)
 		}
 		return time.Time{}, fmt.Errorf("invalid timestamp %q", trimmed)
