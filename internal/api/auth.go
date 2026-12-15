@@ -27,7 +27,7 @@ type KeyAuthenticator interface {
 }
 
 // PostgresKeyAuthenticator resolves API keys through the narrow SECURITY DEFINER
-// public.authenticate_api_key(TEXT) lookup function and verifies salted SHA-256 digests in constant time.
+// public.authenticate_api_key(TEXT) lookup function and verifies keyed HMAC-SHA-256 digests in constant time.
 type PostgresKeyAuthenticator struct {
 	querier db.RowQuerier
 	now     func() time.Time
@@ -45,7 +45,7 @@ func NewPostgresKeyAuthenticator(q db.RowQuerier) (*PostgresKeyAuthenticator, er
 }
 
 // Authenticate validates rawToken format, looks up active key metadata by public prefix,
-// checks expiration, and verifies the salted SHA-256 hash in constant time.
+// checks expiration, and verifies the keyed HMAC-SHA-256 digest in constant time.
 func (a *PostgresKeyAuthenticator) Authenticate(ctx context.Context, rawToken string) (db.AuthenticatedAPIKey, error) {
 	prefix, err := crypto.ParseAPIKeyPrefix(rawToken)
 	if err != nil {

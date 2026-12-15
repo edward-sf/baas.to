@@ -1,6 +1,7 @@
 package crypto
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -23,7 +24,7 @@ const (
 var ErrInvalidAPIKeyFormat = errors.New("invalid api key format")
 
 // GenerateAPIKey generates a new environment-prefixed API key (`baas_live_...` or `baas_test_...`)
-// along with its unique public prefix, 16-byte random salt, and 32-byte salted SHA-256 hash.
+// along with its unique public prefix, 16-byte random salt, and 32-byte HMAC-SHA-256 digest.
 func GenerateAPIKey(environment string) (plaintext, prefix string, salt, hash []byte, err error) {
 	var envTag string
 	switch environment {
@@ -89,12 +90,12 @@ func ParseAPIKeyPrefix(token string) (string, error) {
 	return envTag + pubID, nil
 }
 
-// HashAPIKey derives the 32-byte salted SHA-256 digest stored in public.api_keys.key_hash.
+// HashAPIKey derives the 32-byte keyed HMAC-SHA-256 digest stored in public.api_keys.key_hash
+// for high-entropy (256-bit CSPRNG) API keys.
 func HashAPIKey(salt []byte, plaintext string) []byte {
-	h := sha256.New()
-	_, _ = h.Write(salt)
-	_, _ = h.Write([]byte(plaintext))
-	return h.Sum(nil)
+	mac := hmac.New(sha256.New, salt)
+	_, _ = mac.Write([]byte(plaintext))
+	return mac.Sum(nil)
 }
 
 func isASCIIAlphaNum(s string) bool {

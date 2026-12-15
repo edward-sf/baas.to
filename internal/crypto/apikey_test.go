@@ -2,6 +2,8 @@ package crypto
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"strings"
 	"testing"
@@ -38,8 +40,18 @@ func TestAPIKeyGenerationParsingAndHashing(t *testing.T) {
 		if !bytes.Equal(HashAPIKey(salt, plaintext), hash) {
 			t.Fatal("HashAPIKey mismatch for generated plaintext")
 		}
+		expectedMAC := hmac.New(sha256.New, salt)
+		_, _ = expectedMAC.Write([]byte(plaintext))
+		if !bytes.Equal(hash, expectedMAC.Sum(nil)) {
+			t.Fatal("HashAPIKey does not match keyed HMAC-SHA-256(salt, plaintext)")
+		}
 		if bytes.Equal(HashAPIKey(salt, plaintext+"x"), hash) {
 			t.Fatal("HashAPIKey matched mutated plaintext")
+		}
+		altSalt := append([]byte(nil), salt...)
+		altSalt[0] ^= 0xff
+		if bytes.Equal(HashAPIKey(altSalt, plaintext), hash) {
+			t.Fatal("HashAPIKey matched different salt")
 		}
 	}
 
