@@ -230,17 +230,31 @@ func TestProjectorLifecycleEdgeCases(t *testing.T) {
 		t.Fatalf("failed -> settled = (%+v, %v)", retryState, err)
 	}
 
-	canceledState, err := InitTransactionState(uuid.Must(uuid.NewV7()), "stripe", uuid.Must(uuid.NewV7()), []domain.LedgerEntry{
-		makeEntry(t, tenantID, sourceID, "pi_cancel", domain.EntryAuthorization, domain.DirectionCredit, 1500, domain.Currency("USD"), domain.StatusCanceled, t0),
-	})
+	canceledInit := makeEntry(t, tenantID, sourceID, "pi_cancel", domain.EntryAuthorization, domain.DirectionCredit, 1500, domain.Currency("USD"), domain.StatusCanceled, t0)
+	canceledInit.Metadata = json.RawMessage(`{"cancel_reason":"requested_by_customer"}`)
+	canceledState, err := InitTransactionState(uuid.Must(uuid.NewV7()), "stripe", uuid.Must(uuid.NewV7()), []domain.LedgerEntry{canceledInit})
 	if err != nil || canceledState.Status != domain.StatusCanceled {
 		t.Fatalf("init canceled = (%+v, %v)", canceledState, err)
 	}
-	canceledState, err = ApplyLedgerEntries(canceledState, uuid.Must(uuid.NewV7()), []domain.LedgerEntry{
-		makeEntry(t, tenantID, sourceID, "pi_cancel", domain.EntrySettlement, domain.DirectionCredit, 1500, domain.Currency("USD"), domain.StatusSettled, t0.Add(time.Second)),
+	rejectedSettle := makeEntry(t, tenantID, sourceID, "pi_cancel", domain.EntrySettlement, domain.DirectionCredit, 9999, domain.Currency("USD"), domain.StatusSettled, t0.Add(time.Second))
+	rejectedSettle.Metadata = json.RawMessage(`{"unexpected":"overwrite"}`)
+	canceledState, err = ApplyLedgerEntries(canceledState, uuid.Must(uuid.NewV7()), []domain.LedgerEntry{rejectedSettle})
+	if err != nil || canceledState.Status != domain.StatusCanceled || canceledState.AmountMinor != 1500 || string(canceledState.Metadata) != `{"cancel_reason":"requested_by_customer"}` {
+		t.Fatalf("canceled must be absorbing and immutable on principal/metadata, got %+v (err=%v)", canceledState, err)
+	}
+
+	// 2b. Late older lower-rank EntryAuthorization must not regress AmountMinor from a newer authorization update.
+	authState, err := InitTransactionState(uuid.Must(uuid.NewV7()), "stripe", uuid.Must(uuid.NewV7()), []domain.LedgerEntry{
+		makeEntry(t, tenantID, sourceID, "pi_auth_ooo", domain.EntryAuthorization, domain.DirectionCredit, 7500, domain.Currency("USD"), domain.StatusAuthorized, t0.Add(10*time.Second)),
 	})
-	if err != nil || canceledState.Status != domain.StatusCanceled {
-		t.Fatalf("canceled must be absorbing, got %+v (err=%v)", canceledState, err)
+	if err != nil || authState.AmountMinor != 7500 || authState.Status != domain.StatusAuthorized {
+		t.Fatalf("init auth update = (%+v, %v)", authState, err)
+	}
+	authState, err = ApplyLedgerEntries(authState, uuid.Must(uuid.NewV7()), []domain.LedgerEntry{
+		makeEntry(t, tenantID, sourceID, "pi_auth_ooo", domain.EntryAuthorization, domain.DirectionCredit, 5000, domain.Currency("USD"), domain.StatusPending, t0),
+	})
+	if err != nil || authState.AmountMinor != 7500 || authState.Status != domain.StatusAuthorized {
+		t.Fatalf("older pending auth regressed amount/status: %+v (err=%v)", authState, err)
 	}
 
 	// 3. Payout lifecycle: settled payout rejects earlier out-of-order payout.failed without overwriting LastCanonicalEventID or RefundedAmountMinor.
@@ -263,6 +277,14 @@ func TestProjectorLifecycleEdgeCases(t *testing.T) {
 	})
 	if err != nil || poState.Status != domain.StatusSettled || poState.AmountMinor != 25000 || poState.RefundedAmountMinor != 0 || poState.LastCanonicalEventID != evPayoutPaid {
 		t.Fatalf("rejected late payout.failed mutated projection: %+v (err=%v)", poState, err)
+	}
+
+	// 3b. Out-of-order payout.failed arriving before payout.created anchors DirectionDebit.
+	poOOO, err := InitTransactionState(uuid.Must(uuid.NewV7()), "stripe", uuid.Must(uuid.NewV7()), []domain.LedgerEntry{
+		makeEntry(t, tenantID, sourceID, "po_syn_ooo", domain.EntryPayout, domain.DirectionCredit, 18000, domain.Currency("USD"), domain.StatusFailed, t0.Add(time.Second)),
+	})
+	if err != nil || poOOO.Direction != domain.DirectionDebit || poOOO.Status != domain.StatusFailed || poOOO.AmountMinor != 18000 {
+		t.Fatalf("out-of-order payout.failed init = (%+v, %v)", poOOO, err)
 	}
 
 	// 4. Treasury outbound_payment.failed & .canceled keep RefundedAmountMinor=0; .returned accumulates RefundedAmountMinor and sets StatusReversed.
@@ -328,6 +350,26 @@ func TestProjectorLifecycleEdgeCases(t *testing.T) {
 	feeOnly, err = ApplyLedgerEntries(feeOnly, uuid.Must(uuid.NewV7()), []domain.LedgerEntry{authUSD})
 	if err != nil || feeOnly.Status != domain.StatusAuthorized || feeOnly.Currency != domain.Currency("USD") || feeOnly.Direction != domain.DirectionCredit || feeOnly.AmountMinor != 5000 {
 		t.Fatalf("standalone fee upgraded by USD auth = (%+v, %v)", feeOnly, err)
+	}
+
+	// 7b. Standalone cross-currency EntryFee followed by out-of-order USD EntryRefund upgrades currency so late USD settlement populates principal.
+	feeThenRefund, err := InitTransactionState(uuid.Must(uuid.NewV7()), "custom_hmac", uuid.Must(uuid.NewV7()), []domain.LedgerEntry{
+		makeEntry(t, tenantID, sourceID, "pi_fee_ref", domain.EntryFee, domain.DirectionDebit, 50, domain.Currency("EUR"), domain.StatusSettled, t0),
+	})
+	if err != nil {
+		t.Fatalf("init feeThenRefund error = %v", err)
+	}
+	feeThenRefund, err = ApplyLedgerEntries(feeThenRefund, uuid.Must(uuid.NewV7()), []domain.LedgerEntry{
+		makeEntry(t, tenantID, sourceID, "pi_fee_ref", domain.EntryRefund, domain.DirectionDebit, 3000, domain.Currency("USD"), domain.StatusReversed, t0.Add(2*time.Second)),
+	})
+	if err != nil || feeThenRefund.Currency != domain.Currency("USD") || feeThenRefund.RefundedAmountMinor != 3000 || feeThenRefund.Status != domain.StatusReversed {
+		t.Fatalf("fee placeholder + out-of-order USD refund = (%+v, %v)", feeThenRefund, err)
+	}
+	feeThenRefund, err = ApplyLedgerEntries(feeThenRefund, uuid.Must(uuid.NewV7()), []domain.LedgerEntry{
+		makeEntry(t, tenantID, sourceID, "pi_fee_ref", domain.EntrySettlement, domain.DirectionCredit, 3000, domain.Currency("USD"), domain.StatusSettled, t0.Add(time.Second)),
+	})
+	if err != nil || feeThenRefund.AmountMinor != 3000 || feeThenRefund.RefundedAmountMinor != 3000 || feeThenRefund.Status != domain.StatusReversed {
+		t.Fatalf("late USD settlement after fee+refund = (%+v, %v)", feeThenRefund, err)
 	}
 
 	// 8. $0 settled transaction MUST NOT regress to authorized on a late out-of-order authorization.

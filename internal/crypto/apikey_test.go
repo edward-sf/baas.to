@@ -50,7 +50,7 @@ func TestAPIKeyGenerationParsingAndHashing(t *testing.T) {
 	badTokens := []string{
 		"",
 		"   ",
-		"sk_live_12345678_secretvalue1234",
+		"other_live_12345678_secretvalue1234",
 		"baas_prod_12345678_secretvalue1234",
 		"baas_live_abc_secretvalue1234", // prefix too short (<4)
 		"baas_live_12345678901234567_secretvalue1234", // prefix too long (>16)

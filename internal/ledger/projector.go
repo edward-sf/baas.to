@@ -68,6 +68,10 @@ func InitTransactionState(
 		// Out-of-order transfer reversal arriving before transfer.created:
 		// anchor direction as debit (outbound transfer) and leave principal amount at 0.
 		initDirection = domain.DirectionDebit
+	case isPayoutFailureCredit(seed):
+		// Out-of-order payout.failed/payout.canceled arriving before payout.created:
+		// anchor direction as debit (outbound payout).
+		initDirection = domain.DirectionDebit
 	}
 
 	state := TransactionState{
@@ -166,7 +170,7 @@ func applySingleEntry(
 
 	prevStatus := state.Status
 	wasUnanchoredPlaceholder := isUnanchoredPlaceholder(state)
-	wasSettledOrReversed := prevStatus == domain.StatusSettled || prevStatus == domain.StatusReversed
+	wasTerminal := prevStatus.IsTerminal()
 
 	statusChanged := false
 	if domain.CanTransition(state.Status, entry.Status) && entry.Status != state.Status {
@@ -178,6 +182,11 @@ func applySingleEntry(
 
 	switch entry.EntryType {
 	case domain.EntryRefund:
+		if wasUnanchoredPlaceholder && entry.Currency != state.Currency {
+			state.Currency = entry.Currency
+			state.Direction = domain.DirectionCredit
+			stateMutated = true
+		}
 		if entry.Currency != state.Currency {
 			if stateMutated {
 				state.LastCanonicalEventID = canonicalEventID
@@ -206,6 +215,11 @@ func applySingleEntry(
 		return nil
 
 	case domain.EntryDispute:
+		if wasUnanchoredPlaceholder && entry.Currency != state.Currency {
+			state.Currency = entry.Currency
+			state.Direction = domain.DirectionCredit
+			stateMutated = true
+		}
 		if entry.Currency != state.Currency {
 			if stateMutated {
 				state.LastCanonicalEventID = canonicalEventID
@@ -237,6 +251,11 @@ func applySingleEntry(
 		// Explicit transfer/outbound-payment reversals (transfer.reversed, treasury.outbound_payment.returned)
 		// never overwrite principal amount_minor or direction, even if arriving out of order before creation.
 		if isTransferReversalEntry(entry) {
+			if wasUnanchoredPlaceholder && entry.Currency != state.Currency {
+				state.Currency = entry.Currency
+				state.Direction = domain.DirectionDebit
+				stateMutated = true
+			}
 			if entry.Currency == state.Currency {
 				sum, err := domain.CheckedAddInt64(state.RefundedAmountMinor, entry.AmountMinor)
 				if err != nil {
@@ -255,6 +274,9 @@ func applySingleEntry(
 		if wasUnanchoredPlaceholder && entry.AmountMinor > 0 {
 			state.Currency = entry.Currency
 			state.Direction = entry.Direction
+			if isPayoutFailureCredit(entry) {
+				state.Direction = domain.DirectionDebit
+			}
 			state.AmountMinor = entry.AmountMinor
 			state.Metadata = normalizeJSONObject(entry.Metadata)
 			state.LastCanonicalEventID = canonicalEventID
@@ -280,7 +302,7 @@ func applySingleEntry(
 		}
 
 		// Primary transfer/payout creation or late arrival populating previously-zero principal.
-		if entry.AmountMinor > 0 && (state.AmountMinor == 0 || !wasSettledOrReversed) {
+		if entry.AmountMinor > 0 && (state.AmountMinor == 0 || (!wasTerminal && (statusChanged || newerTimestamp))) {
 			if state.AmountMinor == 0 || statusChanged {
 				state.Metadata = normalizeJSONObject(entry.Metadata)
 			}
@@ -303,13 +325,14 @@ func applySingleEntry(
 			return nil
 		}
 		if entry.Currency == state.Currency {
-			if state.AmountMinor == 0 || (!wasSettledOrReversed && prevStatus != domain.StatusCaptured) {
+			if state.AmountMinor == 0 || (!wasTerminal && prevStatus != domain.StatusCaptured && (statusChanged || newerTimestamp)) {
 				if entry.AmountMinor > 0 || state.AmountMinor == 0 {
 					if state.AmountMinor == 0 || statusChanged {
 						state.Metadata = normalizeJSONObject(entry.Metadata)
 					}
 					state.AmountMinor = entry.AmountMinor
 					state.Direction = entry.Direction
+					stateMutated = true
 				}
 			}
 		}
@@ -329,8 +352,8 @@ func applySingleEntry(
 		}
 		if entry.Currency == state.Currency && entry.AmountMinor > 0 {
 			// Partial capture updates principal amount_minor to the actual captured amount
-			// unless the transaction already reached settled/reversed.
-			if state.AmountMinor == 0 || !wasSettledOrReversed {
+			// unless the transaction already reached a terminal state (settled/canceled/reversed).
+			if state.AmountMinor == 0 || (!wasTerminal && (statusChanged || newerTimestamp)) {
 				state.AmountMinor = entry.AmountMinor
 				state.Direction = entry.Direction
 				state.Metadata = normalizeJSONObject(entry.Metadata)
@@ -357,7 +380,7 @@ func applySingleEntry(
 			// settlement leaves the already-settled principal amount_minor unchanged
 			// (never summed), while late settlement arriving after an out-of-order
 			// refund still populates a previously-zero principal amount_minor and metadata.
-			if state.AmountMinor == 0 || !wasSettledOrReversed {
+			if state.AmountMinor == 0 || (!wasTerminal && (statusChanged || newerTimestamp)) {
 				if entry.AmountMinor > 0 || state.AmountMinor == 0 {
 					state.AmountMinor = entry.AmountMinor
 					state.Direction = entry.Direction
@@ -374,6 +397,14 @@ func applySingleEntry(
 	default:
 		return fmt.Errorf("unsupported ledger entry type %q", entry.EntryType)
 	}
+}
+
+// isPayoutFailureCredit identifies compensating credit entries emitted for failed or
+// canceled outbound payouts (e.g. Stripe payout.failed / payout.canceled).
+func isPayoutFailureCredit(entry domain.LedgerEntry) bool {
+	return entry.EntryType == domain.EntryPayout &&
+		entry.Direction == domain.DirectionCredit &&
+		(entry.Status == domain.StatusFailed || entry.Status == domain.StatusCanceled)
 }
 
 // isUnanchoredPlaceholder reports whether state is an unanchored placeholder row (such as
