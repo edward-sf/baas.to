@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_obp_failed_38",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689970,
+  "livemode": false,
+  "account": "acct_syn_treasury_01",
+  "type": "treasury.outbound_payment.failed",
+  "data": {
+    "object": {
+      "id": "obp_syn_038",
+      "object": "treasury.outbound_payment",
+      "amount": 60000,
+      "currency": "usd",
+      "financial_account": "fa_syn_001",
+      "status": "failed",
+      "network": "ach",
+      "created": 1735689970
+    }
+  }
+}

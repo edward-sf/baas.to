@@ -50,7 +50,11 @@ func VerifySignature(
 		now = time.Now().UTC()
 	}
 
-	sigHeader := strings.TrimSpace(headers.Get(SignatureHeader))
+	vals := headers.Values(SignatureHeader)
+	if len(vals) != 1 {
+		return adapter.ErrInvalidSignature
+	}
+	sigHeader := strings.TrimSpace(vals[0])
 	if sigHeader == "" || len(sigHeader) > MaxSignatureHeaderBytes {
 		return adapter.ErrInvalidSignature
 	}

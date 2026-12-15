@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_ch_expired_34",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689930,
+  "livemode": false,
+  "type": "charge.expired",
+  "data": {
+    "object": {
+      "id": "ch_syn_auth_033",
+      "object": "charge",
+      "payment_intent": "pi_syn_auth_033",
+      "amount": 7500,
+      "amount_captured": 0,
+      "currency": "usd",
+      "captured": false,
+      "status": "succeeded",
+      "created": 1735689930
+    }
+  }
+}

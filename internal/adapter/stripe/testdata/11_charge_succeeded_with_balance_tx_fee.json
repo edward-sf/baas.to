@@ -17,9 +17,21 @@
       "balance_transaction": {
         "id": "txn_syn_011",
         "amount": 10000,
-        "fee": 320,
-        "net": 9680,
-        "currency": "usd"
+        "fee": 470,
+        "net": 9530,
+        "currency": "usd",
+        "fee_details": [
+          {
+            "amount": 320,
+            "currency": "usd",
+            "type": "stripe_fee"
+          },
+          {
+            "amount": 150,
+            "currency": "usd",
+            "type": "application_fee"
+          }
+        ]
       },
       "currency": "usd",
       "paid": true,

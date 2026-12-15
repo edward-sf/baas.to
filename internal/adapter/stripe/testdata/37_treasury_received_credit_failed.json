@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_rc_failed_37",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689960,
+  "livemode": false,
+  "account": "acct_syn_treasury_01",
+  "type": "treasury.received_credit.failed",
+  "data": {
+    "object": {
+      "id": "rc_syn_037",
+      "object": "treasury.received_credit",
+      "amount": 40000,
+      "currency": "usd",
+      "financial_account": "fa_syn_001",
+      "status": "failed",
+      "network": "ach",
+      "created": 1735689960
+    }
+  }
+}

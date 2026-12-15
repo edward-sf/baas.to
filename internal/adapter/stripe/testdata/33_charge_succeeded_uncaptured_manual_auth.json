@@ -1,0 +1,24 @@
+{
+  "id": "evt_syn_ch_manual_auth_33",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689920,
+  "livemode": false,
+  "type": "charge.succeeded",
+  "data": {
+    "object": {
+      "id": "ch_syn_auth_033",
+      "object": "charge",
+      "payment_intent": "pi_syn_auth_033",
+      "amount": 7500,
+      "amount_captured": 0,
+      "amount_refunded": 0,
+      "application_fee_amount": 100,
+      "currency": "usd",
+      "paid": true,
+      "captured": false,
+      "status": "succeeded",
+      "created": 1735689920
+    }
+  }
+}

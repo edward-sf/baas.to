@@ -254,6 +254,9 @@ func ExtractEventMetadata(provider string, headers http.Header, rawBody, sourceC
 	if len(trimmed) == 0 {
 		return EventMetadata{}, fmt.Errorf("%w: empty body", ErrInvalidPayload)
 	}
+	if !utf8.Valid(trimmed) {
+		return EventMetadata{}, fmt.Errorf("%w: valid UTF-8 required", ErrInvalidPayload)
+	}
 	if trimmed[0] != '{' || !json.Valid(trimmed) {
 		return EventMetadata{}, fmt.Errorf("%w: valid JSON object required", ErrInvalidPayload)
 	}
@@ -266,8 +269,16 @@ func ExtractEventMetadata(provider string, headers http.Header, rawBody, sourceC
 	var meta EventMetadata
 	switch provider {
 	case ProviderStripe:
-		meta.ExternalEventID = decodeScalarField(env.ID)
-		meta.ProviderEventType = decodeScalarField(env.Type)
+		idStr, idErr := decodeStringField(env.ID)
+		if idErr != nil {
+			return EventMetadata{}, fmt.Errorf("%w: invalid Stripe event id", ErrInvalidPayload)
+		}
+		typeStr, typeErr := decodeStringField(env.Type)
+		if typeErr != nil {
+			return EventMetadata{}, fmt.Errorf("%w: invalid Stripe event type", ErrInvalidPayload)
+		}
+		meta.ExternalEventID = idStr
+		meta.ProviderEventType = typeStr
 	case ProviderCustomHMAC:
 		cfg, err := ParseCustomHMACConfig(sourceConfig)
 		if err != nil {
@@ -303,6 +314,24 @@ func ExtractEventMetadata(provider string, headers http.Header, rawBody, sourceC
 	}
 
 	return meta, nil
+}
+
+func decodeStringField(raw json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", nil
+	}
+	if trimmed[0] != '"' {
+		return "", errors.New("expected JSON string")
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(s) != s {
+		return "", errors.New("unexpected leading or trailing whitespace")
+	}
+	return s, nil
 }
 
 func decodeScalarField(raw json.RawMessage) string {

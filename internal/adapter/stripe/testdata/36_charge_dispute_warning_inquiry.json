@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_dp_inquiry_36",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689950,
+  "livemode": true,
+  "type": "charge.dispute.created",
+  "data": {
+    "object": {
+      "id": "dp_syn_inq_036",
+      "object": "dispute",
+      "amount": 5000,
+      "currency": "usd",
+      "charge": "ch_syn_001",
+      "payment_intent": "pi_syn_001",
+      "reason": "general",
+      "status": "warning_needs_response",
+      "created": 1735689950
+    }
+  }
+}

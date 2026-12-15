@@ -68,11 +68,10 @@ func (Adapter) ExtractEventID(_ context.Context, input adapter.ExtractInput) (st
 	if err := decodeStrictJSON(input.RawBody, &env); err != nil {
 		return "", fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
 	}
-	id := strings.TrimSpace(env.ID)
-	if err := validateEventID(id); err != nil {
+	if err := validateEventID(env.ID); err != nil {
 		return "", err
 	}
-	return id, nil
+	return env.ID, nil
 }
 
 // ClassifyEvent maps a Stripe webhook event type into a canonical domain.EventType
@@ -81,26 +80,40 @@ func (Adapter) ClassifyEvent(_ context.Context, input adapter.ClassifyInput) (ad
 	providerType := strings.TrimSpace(input.ProviderEventType)
 	var env eventEnvelope
 	var parsedEnv bool
-	if providerType == "" || providerType == "charge.dispute.closed" {
-		if len(bytes.TrimSpace(input.RawBody)) > 0 {
-			if err := decodeStrictJSON(input.RawBody, &env); err != nil {
-				return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
-			}
-			parsedEnv = true
-			if providerType == "" {
-				providerType = strings.TrimSpace(env.Type)
-			}
+	needsObjectInspect := providerType == "" ||
+		providerType == "charge.succeeded" ||
+		providerType == "charge.dispute.created" ||
+		providerType == "charge.dispute.closed" ||
+		providerType == "refund.updated" ||
+		providerType == "charge.refund.updated"
+
+	if needsObjectInspect && len(bytes.TrimSpace(input.RawBody)) > 0 {
+		if err := decodeStrictJSON(input.RawBody, &env); err != nil {
+			return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
+		}
+		parsedEnv = true
+		if providerType == "" {
+			providerType = strings.TrimSpace(env.Type)
 		}
 	}
 	if providerType == "" {
 		return adapter.EventClassification{}, fmt.Errorf("%w: missing Stripe event type", adapter.ErrInvalidPayload)
 	}
 
-	disputeStatus := ""
-	if providerType == "charge.dispute.closed" && parsedEnv {
-		disputeStatus = extractDisputeStatus(env.Data)
+	var hdr genericObjectHeader
+	if parsedEnv && (providerType == "charge.succeeded" ||
+		providerType == "charge.dispute.created" ||
+		providerType == "charge.dispute.closed" ||
+		providerType == "refund.updated" ||
+		providerType == "charge.refund.updated") {
+		var err error
+		hdr, err = extractObjectHeader(env.Data)
+		if err != nil {
+			return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
+		}
 	}
-	canonicalType, financial := classifyStripeEventType(providerType, disputeStatus)
+
+	canonicalType, financial := classifyStripeEventType(providerType, hdr)
 	return adapter.EventClassification{
 		ProviderEventType: providerType,
 		CanonicalType:     canonicalType,
@@ -115,19 +128,25 @@ func (Adapter) Normalize(_ context.Context, input adapter.NormalizeInput) (adapt
 	if err := decodeStrictJSON(input.RawBody, &env); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode stripe event: %w", adapter.ErrUnparseablePayload, err)
 	}
-
-	providerType := firstNonEmpty(env.Type, input.ProviderEventType)
-	if providerType == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: missing stripe event type", adapter.ErrUnparseablePayload)
+	if env.Object != "" && env.Object != "event" {
+		return adapter.NormalizationResult{}, fmt.Errorf("%w: unexpected stripe object %q, want event", adapter.ErrUnparseablePayload, env.Object)
 	}
-	extEventID := firstNonEmpty(input.ExternalEventID, env.ID)
-	if extEventID == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: missing stripe event id", adapter.ErrUnparseablePayload)
+	if env.ID != "" && input.ExternalEventID != "" && env.ID != input.ExternalEventID {
+		return adapter.NormalizationResult{}, fmt.Errorf("%w: stripe event id %q does not match external_event_id %q", adapter.ErrUnparseablePayload, env.ID, input.ExternalEventID)
+	}
+
+	providerType, err := validateStrictID("event.type", firstNonEmpty(env.Type, input.ProviderEventType), true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	extEventID, err := validateStrictID("event.id", firstNonEmpty(input.ExternalEventID, env.ID), true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
 	var dataEnv eventDataEnvelope
-	if err := decodeStrictJSON(env.Data, &dataEnv); err != nil {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode stripe data: %w", adapter.ErrUnparseablePayload, err)
+	if decErr := decodeStrictJSON(env.Data, &dataEnv); decErr != nil {
+		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode stripe data: %w", adapter.ErrUnparseablePayload, decErr)
 	}
 	if len(bytes.TrimSpace(dataEnv.Object)) == 0 {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: missing stripe data.object", adapter.ErrUnparseablePayload)
@@ -140,6 +159,8 @@ func (Adapter) Normalize(_ context.Context, input adapter.NormalizeInput) (adapt
 		return normalizeDispute(input, env, providerType, extEventID, dataEnv.Object)
 	case providerType == "charge.refunded":
 		return normalizeChargeRefunded(input, env, providerType, extEventID, dataEnv.Object, dataEnv.PreviousAttributes)
+	case providerType == "charge.refund.updated" || strings.HasPrefix(providerType, "refund."):
+		return normalizeRefund(input, env, providerType, extEventID, dataEnv.Object)
 	case strings.HasPrefix(providerType, "charge."):
 		return normalizeCharge(input, env, providerType, extEventID, dataEnv.Object)
 	case strings.HasPrefix(providerType, "transfer."):
@@ -161,7 +182,11 @@ func (Adapter) Normalize(_ context.Context, input adapter.NormalizeInput) (adapt
 	}
 }
 
-func classifyStripeEventType(providerType, disputeStatus string) (domain.EventType, bool) {
+func isDisputeWarningInquiry(status string) bool {
+	return strings.HasPrefix(status, "warning_")
+}
+
+func classifyStripeEventType(providerType string, hdr genericObjectHeader) (domain.EventType, bool) {
 	switch providerType {
 	// Payments — PaymentIntent
 	case "payment_intent.created", "payment_intent.processing":
@@ -183,40 +208,63 @@ func classifyStripeEventType(providerType, disputeStatus string) (domain.EventTy
 	case "charge.captured":
 		return domain.EventPaymentCaptured, true
 	case "charge.succeeded":
+		if hdr.Captured != nil && !*hdr.Captured {
+			return domain.EventPaymentAuthorized, true
+		}
 		return domain.EventPaymentSucceeded, true
 	case "charge.failed":
 		return domain.EventPaymentFailed, true
+	case "charge.expired":
+		return domain.EventPaymentCanceled, true
 	case "charge.refunded":
 		return domain.EventRefundSucceeded, true
+	case "refund.created":
+		return domain.EventRefundCreated, false
+	case "refund.failed":
+		return domain.EventRefundFailed, true
+	case "refund.updated", "charge.refund.updated":
+		if hdr.Status == "failed" {
+			return domain.EventRefundFailed, true
+		}
+		return domain.EventRefundUpdated, false
 
 	// Payments — Disputes
+	// Only dispute.created (non-warning) and dispute.closed (won/lost) emit ledger entries so
+	// supplementary timing/evidence events (updated, funds_withdrawn, funds_reinstated, warning_*)
+	// never double-count disputed funds.
 	case "charge.dispute.created":
+		if isDisputeWarningInquiry(hdr.Status) {
+			return domain.EventDisputeCreated, false
+		}
 		return domain.EventDisputeCreated, true
 	case "charge.dispute.updated", "charge.dispute.funds_withdrawn":
-		return domain.EventDisputeUpdated, true
+		return domain.EventDisputeUpdated, false
 	case "charge.dispute.funds_reinstated":
-		return domain.EventDisputeWon, true
+		return domain.EventDisputeWon, false
 	case "charge.dispute.closed":
-		switch disputeStatus {
+		if isDisputeWarningInquiry(hdr.Status) {
+			return domain.EventDisputeClosed, false
+		}
+		switch hdr.Status {
 		case "won":
 			return domain.EventDisputeWon, true
 		case "lost":
 			return domain.EventDisputeLost, true
 		default:
-			return domain.EventDisputeClosed, true
+			return domain.EventDisputeClosed, false
 		}
 
 	// Connect — Transfers, Payouts, Accounts
 	case "transfer.created":
 		return domain.EventTransferCreated, true
 	case "transfer.updated":
-		return domain.EventTransferUpdated, true
+		return domain.EventTransferUpdated, false
 	case "transfer.reversed":
 		return domain.EventTransferReversed, true
 	case "payout.created":
 		return domain.EventPayoutCreated, true
 	case "payout.updated":
-		return domain.EventPayoutUpdated, true
+		return domain.EventPayoutUpdated, false
 	case "payout.paid":
 		return domain.EventPayoutPaid, true
 	case "payout.failed":
@@ -227,12 +275,16 @@ func classifyStripeEventType(providerType, disputeStatus string) (domain.EventTy
 		return domain.EventAccountUpdated, false
 
 	// Treasury
-	case "treasury.received_credit.created", "treasury.received_credit.succeeded", "treasury.received_credit.failed":
+	case "treasury.received_credit.created", "treasury.received_credit.succeeded":
 		return domain.EventTreasuryCreditReceived, true
+	case "treasury.received_credit.failed":
+		return domain.EventTreasuryCreditFailed, true
 	case "treasury.received_debit.created":
 		return domain.EventTreasuryDebitReceived, true
-	case "treasury.outbound_payment.created", "treasury.outbound_payment.processing", "treasury.outbound_payment.expected_arrival_date_updated":
+	case "treasury.outbound_payment.created", "treasury.outbound_payment.processing":
 		return domain.EventTreasuryOutboundPaymentCreated, true
+	case "treasury.outbound_payment.expected_arrival_date_updated":
+		return domain.EventTreasuryOutboundPaymentCreated, false
 	case "treasury.outbound_payment.posted":
 		return domain.EventTreasuryOutboundPaymentPosted, true
 	case "treasury.outbound_payment.failed":
@@ -262,7 +314,7 @@ func normalizePaymentIntent(
 	extEventID string,
 	rawObj json.RawMessage,
 ) (adapter.NormalizationResult, error) {
-	canonicalType, financial := classifyStripeEventType(providerType, "")
+	canonicalType, financial := classifyStripeEventType(providerType, genericObjectHeader{})
 	if !financial {
 		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
 	}
@@ -271,8 +323,13 @@ func normalizePaymentIntent(
 	if err := decodeStrictJSON(rawObj, &pi); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode payment_intent: %w", adapter.ErrUnparseablePayload, err)
 	}
-	if strings.TrimSpace(pi.ID) == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: payment_intent missing id", adapter.ErrUnparseablePayload)
+	piID, err := validateStrictID("payment_intent.id", pi.ID, true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	latestChargeID, err := validateStrictID("payment_intent.latest_charge", string(pi.LatestCharge), false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
 	amount, err := parseRequiredNonNegativeAmount("payment_intent.amount", pi.Amount)
@@ -298,7 +355,8 @@ func normalizePaymentIntent(
 		status = domain.StatusAuthorized
 		if capAmt, ok, capErr := parseOptionalNonNegativeAmount("payment_intent.amount_capturable", pi.AmountCapturable); capErr != nil {
 			return adapter.NormalizationResult{}, capErr
-		} else if ok && capAmt > 0 {
+		} else if ok {
+			// Preserve explicit 0 (e.g. authorization released or fully captured) instead of falling back to pi.Amount.
 			entryAmount = capAmt
 		}
 	case "payment_intent.succeeded":
@@ -325,14 +383,14 @@ func normalizePaymentIntent(
 		return adapter.NormalizationResult{}, err
 	}
 
-	dataMap := baseCanonicalData(env, "payment_intent", pi.ID)
-	dataMap["payment_intent_id"] = pi.ID
+	dataMap := baseCanonicalData(env, "payment_intent", piID)
+	dataMap["payment_intent_id"] = piID
 	dataMap["amount_minor"] = entryAmount
 	dataMap["currency"] = string(currency)
 	dataMap["status"] = string(status)
 	dataMap["direction"] = string(domain.DirectionCredit)
-	if pi.LatestCharge != "" {
-		dataMap["charge_id"] = pi.LatestCharge
+	if latestChargeID != "" {
+		dataMap["charge_id"] = latestChargeID
 	}
 	if pi.CancellationReason != "" {
 		dataMap["cancellation_reason"] = pi.CancellationReason
@@ -342,24 +400,33 @@ func normalizePaymentIntent(
 	}
 	addCurrencyWireHints(dataMap, currency)
 
-	eventMeta := buildStripeMetadata(env, currency, nil)
+	eventMeta, err := buildStripeMetadata(env, currency, map[string]any{"provider_object": "payment_intent"})
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 	dataJSON, err := marshalJSONObject(dataMap)
 	if err != nil {
 		return adapter.NormalizationResult{}, err
 	}
 
 	entries := []domain.LedgerEntry{
-		newLedgerEntry(input, pi.ID, entryType, domain.DirectionCredit, entryAmount, currency, status, occurredAt, eventMeta),
+		newLedgerEntry(input, piID, entryType, domain.DirectionCredit, entryAmount, currency, status, occurredAt, eventMeta),
 	}
 	if providerType == "payment_intent.succeeded" && hasAppFee && appFee > 0 {
-		feeMeta := buildStripeMetadata(env, currency, map[string]any{"fee_kind": "application_fee"})
+		feeMeta, feeErr := buildStripeMetadata(env, currency, map[string]any{
+			"provider_object": "payment_intent",
+			"fee_kind":        "application_fee",
+		})
+		if feeErr != nil {
+			return adapter.NormalizationResult{}, feeErr
+		}
 		entries = append(entries, newLedgerEntry(
-			input, pi.ID, domain.EntryFee, domain.DirectionDebit, appFee, currency, domain.StatusSettled, occurredAt, feeMeta,
+			input, piID, domain.EntryFee, domain.DirectionDebit, appFee, currency, domain.StatusSettled, occurredAt, feeMeta,
 		))
 	}
 
 	return adapter.NormalizationResult{
-		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, pi.ID, occurredAt, dataJSON, eventMeta),
+		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, piID, occurredAt, dataJSON, eventMeta),
 		LedgerEntries: entries,
 	}, nil
 }
@@ -371,17 +438,22 @@ func normalizeCharge(
 	extEventID string,
 	rawObj json.RawMessage,
 ) (adapter.NormalizationResult, error) {
-	canonicalType, financial := classifyStripeEventType(providerType, "")
-	if !financial {
-		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
-	}
-
 	var ch chargeObject
 	if err := decodeStrictJSON(rawObj, &ch); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode charge: %w", adapter.ErrUnparseablePayload, err)
 	}
-	if strings.TrimSpace(ch.ID) == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: charge missing id", adapter.ErrUnparseablePayload)
+	canonicalType, financial := classifyStripeEventType(providerType, genericObjectHeader{Captured: ch.Captured})
+	if !financial {
+		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
+	}
+
+	chID, err := validateStrictID("charge.id", ch.ID, true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	piID, err := validateStrictID("charge.payment_intent", string(ch.PaymentIntent), false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
 	amount, err := parseRequiredNonNegativeAmount("charge.amount", ch.Amount)
@@ -397,6 +469,7 @@ func normalizeCharge(
 		entryType   domain.EntryType
 		status      domain.TransactionStatus
 		entryAmount = amount
+		settled     = false
 	)
 	switch providerType {
 	case "charge.pending":
@@ -411,68 +484,92 @@ func normalizeCharge(
 			entryAmount = capAmt
 		}
 	case "charge.succeeded":
-		entryType = domain.EntrySettlement
-		status = domain.StatusSettled
-		if capAmt, ok, capErr := parseOptionalNonNegativeAmount("charge.amount_captured", ch.AmountCaptured); capErr != nil {
-			return adapter.NormalizationResult{}, capErr
-		} else if ok && capAmt > 0 {
-			entryAmount = capAmt
+		if !ch.isCaptured() {
+			// Manual-capture authorization: funds are held, NOT yet captured or settled.
+			canonicalType = domain.EventPaymentAuthorized
+			entryType = domain.EntryAuthorization
+			status = domain.StatusAuthorized
+		} else {
+			settled = true
+			entryType = domain.EntrySettlement
+			status = domain.StatusSettled
+			if capAmt, ok, capErr := parseOptionalNonNegativeAmount("charge.amount_captured", ch.AmountCaptured); capErr != nil {
+				return adapter.NormalizationResult{}, capErr
+			} else if ok && capAmt > 0 {
+				entryAmount = capAmt
+			}
 		}
 	case "charge.failed":
 		entryType = domain.EntryAuthorization
 		status = domain.StatusFailed
+	case "charge.expired":
+		entryType = domain.EntryAuthorization
+		status = domain.StatusCanceled
 	default:
 		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
 	}
 
-	extObjID := firstNonEmpty(ch.PaymentIntent, ch.ID)
+	extObjID := firstNonEmpty(piID, chID)
 	occurredAt := parseUnixTimestampOrFallback(env.Created, ch.Created, input.RawEventCreatedAt)
 
-	dataMap := baseCanonicalData(env, "charge", ch.ID)
-	dataMap["charge_id"] = ch.ID
-	if ch.PaymentIntent != "" {
-		dataMap["payment_intent_id"] = ch.PaymentIntent
+	dataMap := baseCanonicalData(env, "charge", chID)
+	dataMap["charge_id"] = chID
+	if piID != "" {
+		dataMap["payment_intent_id"] = piID
 	}
 	dataMap["amount_minor"] = entryAmount
 	dataMap["currency"] = string(currency)
 	dataMap["status"] = string(status)
 	dataMap["direction"] = string(domain.DirectionCredit)
+	dataMap["captured"] = ch.isCaptured()
 	if ch.FailureCode != "" {
 		dataMap["failure_code"] = ch.FailureCode
 	}
 	addCurrencyWireHints(dataMap, currency)
 
-	extraMeta := map[string]any{"charge_id": ch.ID}
-	if ch.PaymentIntent != "" {
-		extraMeta["payment_intent_id"] = ch.PaymentIntent
+	extraMeta := map[string]any{
+		"provider_object": "charge",
+		"charge_id":       chID,
 	}
-	eventMeta := buildStripeMetadata(env, currency, extraMeta)
+	if piID != "" {
+		extraMeta["payment_intent_id"] = piID
+	}
+	eventMeta, err := buildStripeMetadata(env, currency, extraMeta)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 
 	entries := []domain.LedgerEntry{
 		newLedgerEntry(input, extObjID, entryType, domain.DirectionCredit, entryAmount, currency, status, occurredAt, eventMeta),
 	}
 
-	if providerType == "charge.succeeded" {
-		if appFee, hasAppFee, feeErr := parseOptionalNonNegativeAmount("charge.application_fee_amount", ch.ApplicationFeeAmount); feeErr != nil {
+	if settled {
+		appFee, hasAppFee, feeErr := parseOptionalNonNegativeAmount("charge.application_fee_amount", ch.ApplicationFeeAmount)
+		if feeErr != nil {
 			return adapter.NormalizationResult{}, feeErr
-		} else if hasAppFee && appFee > 0 {
-			dataMap["application_fee_minor"] = appFee
-			feeMeta := buildStripeMetadata(env, currency, map[string]any{"charge_id": ch.ID, "fee_kind": "application_fee"})
-			entries = append(entries, newLedgerEntry(
-				input, extObjID, domain.EntryFee, domain.DirectionDebit, appFee, currency, domain.StatusSettled, occurredAt, feeMeta,
-			))
 		}
-
-		btFee, btCur, hasBTFee, btErr := parseBalanceTransactionFee(ch.BalanceTransaction, currency)
-		if btErr != nil {
-			return adapter.NormalizationResult{}, btErr
+		fees, resolveErr := resolveChargeFees(ch.BalanceTransaction, currency, appFee, hasAppFee)
+		if resolveErr != nil {
+			return adapter.NormalizationResult{}, resolveErr
 		}
-		if hasBTFee {
-			dataMap["processing_fee_minor"] = btFee
-			dataMap["processing_fee_currency"] = string(btCur)
-			feeMeta := buildStripeMetadata(env, btCur, map[string]any{"charge_id": ch.ID, "fee_kind": "stripe_processing_fee"})
+		for _, f := range fees {
+			switch f.FeeKind {
+			case "application_fee":
+				dataMap["application_fee_minor"] = f.Amount
+			case "stripe_fee", "stripe_processing_fee":
+				dataMap["processing_fee_minor"] = f.Amount
+				dataMap["processing_fee_currency"] = string(f.Currency)
+			}
+			feeMeta, mErr := buildStripeMetadata(env, f.Currency, map[string]any{
+				"provider_object": "charge",
+				"charge_id":       chID,
+				"fee_kind":        f.FeeKind,
+			})
+			if mErr != nil {
+				return adapter.NormalizationResult{}, mErr
+			}
 			entries = append(entries, newLedgerEntry(
-				input, extObjID, domain.EntryFee, domain.DirectionDebit, btFee, btCur, domain.StatusSettled, occurredAt, feeMeta,
+				input, extObjID, domain.EntryFee, domain.DirectionDebit, f.Amount, f.Currency, domain.StatusSettled, occurredAt, feeMeta,
 			))
 		}
 	}
@@ -500,11 +597,20 @@ func normalizeChargeRefunded(
 	if err := decodeStrictJSON(rawObj, &ch); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode refunded charge: %w", adapter.ErrUnparseablePayload, err)
 	}
-	if strings.TrimSpace(ch.ID) == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: refunded charge missing id", adapter.ErrUnparseablePayload)
+	chID, err := validateStrictID("charge.id", ch.ID, true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	piID, err := validateStrictID("charge.payment_intent", string(ch.PaymentIntent), false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
 	chargeAmount, err := parseRequiredNonNegativeAmount("charge.amount", ch.Amount)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	amountCaptured, hasCaptured, err := parseOptionalNonNegativeAmount("charge.amount_captured", ch.AmountCaptured)
 	if err != nil {
 		return adapter.NormalizationResult{}, err
 	}
@@ -517,50 +623,39 @@ func normalizeChargeRefunded(
 		return adapter.NormalizationResult{}, err
 	}
 
-	// Compute exact incremental refund delta so sequential partial refunds never double-count.
-	refundDelta := totalRefunded
-	if len(bytes.TrimSpace(rawPrev)) > 0 && !bytes.Equal(bytes.TrimSpace(rawPrev), []byte("null")) {
-		var prev chargePreviousAttributes
-		if prevErr := decodeStrictJSON(rawPrev, &prev); prevErr != nil {
-			return adapter.NormalizationResult{}, fmt.Errorf("%w: decode charge previous_attributes: %w", adapter.ErrUnparseablePayload, prevErr)
-		}
-		if prevRefunded, hasPrev, pErr := parseOptionalNonNegativeAmount("previous_attributes.amount_refunded", prev.AmountRefunded); pErr != nil {
-			return adapter.NormalizationResult{}, pErr
-		} else if hasPrev {
-			delta, subErr := domain.CheckedSubInt64(totalRefunded, prevRefunded)
-			if subErr != nil || delta < 0 {
-				return adapter.NormalizationResult{}, fmt.Errorf("%w: invalid refund delta (total=%d, prev=%d)", adapter.ErrUnparseablePayload, totalRefunded, prevRefunded)
-			}
-			refundDelta = delta
-		}
-	} else if ch.Refunds != nil && len(ch.Refunds.Data) > 0 && ch.Refunds.Data[0].Amount != "" {
-		latestAmt, lErr := parseRequiredNonNegativeAmount("charge.refunds.data[0].amount", ch.Refunds.Data[0].Amount)
-		if lErr != nil {
-			return adapter.NormalizationResult{}, lErr
-		}
-		refundDelta = latestAmt
+	// Compute exact incremental refund delta without ever double-counting prior partial refunds.
+	refundDelta, err := resolveRefundDelta(totalRefunded, ch.Refunds, rawPrev)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
-	isFullRefund := ch.Refunded || (chargeAmount > 0 && totalRefunded >= chargeAmount)
+	effectiveChargeAmount := chargeAmount
+	if hasCaptured && amountCaptured > 0 {
+		effectiveChargeAmount = amountCaptured
+	}
+	isFullRefund := ch.Refunded || (effectiveChargeAmount > 0 && totalRefunded >= effectiveChargeAmount)
 	status := domain.StatusSettled
 	if isFullRefund {
 		status = domain.StatusReversed
 	}
 
-	extObjID := firstNonEmpty(ch.PaymentIntent, ch.ID)
+	extObjID := firstNonEmpty(piID, chID)
 	occurredAt := parseUnixTimestampOrFallback(env.Created, ch.Created, input.RawEventCreatedAt)
 
 	refundID := ""
 	refundReason := ""
-	if ch.Refunds != nil && len(ch.Refunds.Data) > 0 {
-		refundID = ch.Refunds.Data[0].ID
-		refundReason = ch.Refunds.Data[0].Reason
+	if latest := latestEffectiveRefund(ch.Refunds); latest != nil {
+		refundID, err = validateStrictID("charge.refunds.data[0].id", latest.ID, false)
+		if err != nil {
+			return adapter.NormalizationResult{}, err
+		}
+		refundReason = latest.Reason
 	}
 
-	dataMap := baseCanonicalData(env, "charge", ch.ID)
-	dataMap["charge_id"] = ch.ID
-	if ch.PaymentIntent != "" {
-		dataMap["payment_intent_id"] = ch.PaymentIntent
+	dataMap := baseCanonicalData(env, "charge", chID)
+	dataMap["charge_id"] = chID
+	if piID != "" {
+		dataMap["payment_intent_id"] = piID
 	}
 	if refundID != "" {
 		dataMap["refund_id"] = refundID
@@ -570,7 +665,7 @@ func normalizeChargeRefunded(
 	}
 	dataMap["amount_minor"] = refundDelta
 	dataMap["refund_total_minor"] = totalRefunded
-	dataMap["charge_amount_minor"] = chargeAmount
+	dataMap["charge_amount_minor"] = effectiveChargeAmount
 	dataMap["partial_refund"] = !isFullRefund
 	dataMap["currency"] = string(currency)
 	dataMap["status"] = string(status)
@@ -578,25 +673,167 @@ func normalizeChargeRefunded(
 	addCurrencyWireHints(dataMap, currency)
 
 	extraMeta := map[string]any{
-		"charge_id":           ch.ID,
+		"provider_object":     "charge",
+		"charge_id":           chID,
 		"refund_total_minor":  totalRefunded,
-		"charge_amount_minor": chargeAmount,
+		"charge_amount_minor": effectiveChargeAmount,
 		"partial_refund":      !isFullRefund,
 	}
 	if refundID != "" {
 		extraMeta["refund_id"] = refundID
 	}
-	eventMeta := buildStripeMetadata(env, currency, extraMeta)
+	eventMeta, err := buildStripeMetadata(env, currency, extraMeta)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 	dataJSON, err := marshalJSONObject(dataMap)
 	if err != nil {
 		return adapter.NormalizationResult{}, err
 	}
 
-	entries := []domain.LedgerEntry{
-		newLedgerEntry(input, extObjID, domain.EntryRefund, domain.DirectionDebit, refundDelta, currency, status, occurredAt, eventMeta),
+	// Avoid zero-delta ledger pollution on non-amount updates unless transitioning to StatusReversed.
+	var entries []domain.LedgerEntry
+	if refundDelta > 0 || isFullRefund {
+		entries = []domain.LedgerEntry{
+			newLedgerEntry(input, extObjID, domain.EntryRefund, domain.DirectionDebit, refundDelta, currency, status, occurredAt, eventMeta),
+		}
 	}
 	return adapter.NormalizationResult{
 		Event:         newCanonicalEvent(input, providerType, extEventID, domain.EventRefundSucceeded, extObjID, occurredAt, dataJSON, eventMeta),
+		LedgerEntries: entries,
+	}, nil
+}
+
+func resolveRefundDelta(totalRefunded int64, refunds *refundList, rawPrev json.RawMessage) (int64, error) {
+	trimmedPrev := bytes.TrimSpace(rawPrev)
+	hasPrevObj := len(trimmedPrev) > 0 && !bytes.Equal(trimmedPrev, []byte("null"))
+	if hasPrevObj {
+		var prev chargePreviousAttributes
+		if err := decodeStrictJSON(trimmedPrev, &prev); err != nil {
+			return 0, fmt.Errorf("%w: decode charge previous_attributes: %w", adapter.ErrUnparseablePayload, err)
+		}
+		if prevRefunded, hasPrevAmt, pErr := parseOptionalNonNegativeAmount("previous_attributes.amount_refunded", prev.AmountRefunded); pErr != nil {
+			return 0, pErr
+		} else if hasPrevAmt {
+			delta, subErr := domain.CheckedSubInt64(totalRefunded, prevRefunded)
+			if subErr != nil || delta < 0 {
+				return 0, fmt.Errorf("%w: invalid refund delta (total=%d, prev=%d)", adapter.ErrUnparseablePayload, totalRefunded, prevRefunded)
+			}
+			return delta, nil
+		}
+		// Non-null previous_attributes did not modify amount_refunded (e.g. metadata/status update):
+		// do NOT re-emit cumulative totalRefunded.
+		return 0, nil
+	}
+
+	if latest := latestEffectiveRefund(refunds); latest != nil && latest.Amount != "" {
+		latestAmt, err := parseRequiredNonNegativeAmount("charge.refunds.data[0].amount", latest.Amount)
+		if err != nil {
+			return 0, err
+		}
+		return latestAmt, nil
+	}
+	return totalRefunded, nil
+}
+
+func latestEffectiveRefund(list *refundList) *refundItem {
+	if list == nil {
+		return nil
+	}
+	for i := range list.Data {
+		st := list.Data[i].Status
+		if st != "failed" && st != "canceled" {
+			return &list.Data[i]
+		}
+	}
+	return nil
+}
+
+func normalizeRefund(
+	input adapter.NormalizeInput,
+	env eventEnvelope,
+	providerType string,
+	extEventID string,
+	rawObj json.RawMessage,
+) (adapter.NormalizationResult, error) {
+	var rf refundObject
+	if err := decodeStrictJSON(rawObj, &rf); err != nil {
+		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode refund: %w", adapter.ErrUnparseablePayload, err)
+	}
+	rfID, err := validateStrictID("refund.id", rf.ID, true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	chID, err := validateStrictID("refund.charge", string(rf.Charge), false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	piID, err := validateStrictID("refund.payment_intent", string(rf.PaymentIntent), false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+
+	amount, err := parseRequiredNonNegativeAmount("refund.amount", rf.Amount)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	currency, err := parseCurrencyOrErr(rf.Currency)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+
+	canonicalType, financial := classifyStripeEventType(providerType, genericObjectHeader{Status: rf.Status})
+	extObjID := firstNonEmpty(piID, chID, rfID)
+	occurredAt := parseUnixTimestampOrFallback(env.Created, rf.Created, input.RawEventCreatedAt)
+
+	dataMap := baseCanonicalData(env, "refund", rfID)
+	dataMap["refund_id"] = rfID
+	if chID != "" {
+		dataMap["charge_id"] = chID
+	}
+	if piID != "" {
+		dataMap["payment_intent_id"] = piID
+	}
+	dataMap["amount_minor"] = amount
+	dataMap["currency"] = string(currency)
+	if rf.Status != "" {
+		dataMap["provider_status"] = rf.Status
+	}
+	if rf.Reason != "" {
+		dataMap["reason"] = rf.Reason
+	}
+	if rf.FailureReason != "" {
+		dataMap["failure_reason"] = rf.FailureReason
+	}
+	addCurrencyWireHints(dataMap, currency)
+
+	extraMeta := map[string]any{"provider_object": "refund", "refund_id": rfID}
+	if chID != "" {
+		extraMeta["charge_id"] = chID
+	}
+	eventMeta, err := buildStripeMetadata(env, currency, extraMeta)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+
+	// Only async refund failures emit a compensating credit entry; refund.created / non-failed updates
+	// emit canonical events only so they never double-count charge.refunded.
+	var entries []domain.LedgerEntry
+	if financial {
+		dataMap["direction"] = string(domain.DirectionCredit)
+		dataMap["status"] = string(domain.StatusSettled)
+		entries = []domain.LedgerEntry{
+			newLedgerEntry(input, extObjID, domain.EntryRefund, domain.DirectionCredit, amount, currency, domain.StatusSettled, occurredAt, eventMeta),
+		}
+	}
+
+	dataJSON, err := marshalJSONObject(dataMap)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+
+	return adapter.NormalizationResult{
+		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, extObjID, occurredAt, dataJSON, eventMeta),
 		LedgerEntries: entries,
 	}, nil
 }
@@ -612,12 +849,21 @@ func normalizeDispute(
 	if err := decodeStrictJSON(rawObj, &dp); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode dispute: %w", adapter.ErrUnparseablePayload, err)
 	}
-	if strings.TrimSpace(dp.ID) == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: dispute missing id", adapter.ErrUnparseablePayload)
+	dpID, err := validateStrictID("dispute.id", dp.ID, true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	chID, err := validateStrictID("dispute.charge", string(dp.Charge), false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	piID, err := validateStrictID("dispute.payment_intent", string(dp.PaymentIntent), false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
-	canonicalType, financial := classifyStripeEventType(providerType, dp.Status)
-	if !financial {
+	canonicalType, financial := classifyStripeEventType(providerType, genericObjectHeader{Status: dp.Status})
+	if canonicalType == domain.EventUnclassified {
 		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
 	}
 
@@ -630,32 +876,17 @@ func normalizeDispute(
 		return adapter.NormalizationResult{}, err
 	}
 
-	direction := domain.DirectionDebit
-	status := domain.StatusSettled
-	switch providerType {
-	case "charge.dispute.funds_reinstated":
-		direction = domain.DirectionCredit
-	case "charge.dispute.closed":
-		switch dp.Status {
-		case "won":
-			direction = domain.DirectionCredit
-			status = domain.StatusSettled
-		case "lost":
-			direction = domain.DirectionDebit
-			status = domain.StatusReversed
-		}
-	}
-
-	extObjID := firstNonEmpty(dp.PaymentIntent, dp.Charge, dp.ID)
+	extObjID := firstNonEmpty(piID, chID, dpID)
 	occurredAt := parseUnixTimestampOrFallback(env.Created, dp.Created, input.RawEventCreatedAt)
 
-	dataMap := baseCanonicalData(env, "dispute", dp.ID)
-	dataMap["dispute_id"] = dp.ID
-	if dp.Charge != "" {
-		dataMap["charge_id"] = dp.Charge
+	isInquiry := isDisputeWarningInquiry(dp.Status)
+	dataMap := baseCanonicalData(env, "dispute", dpID)
+	dataMap["dispute_id"] = dpID
+	if chID != "" {
+		dataMap["charge_id"] = chID
 	}
-	if dp.PaymentIntent != "" {
-		dataMap["payment_intent_id"] = dp.PaymentIntent
+	if piID != "" {
+		dataMap["payment_intent_id"] = piID
 	}
 	if dp.Reason != "" {
 		dataMap["reason"] = dp.Reason
@@ -663,31 +894,77 @@ func normalizeDispute(
 	if dp.Status != "" {
 		dataMap["provider_status"] = dp.Status
 	}
+	if isInquiry {
+		dataMap["inquiry"] = true
+	}
 	dataMap["amount_minor"] = amount
 	dataMap["currency"] = string(currency)
-	dataMap["status"] = string(status)
-	dataMap["direction"] = string(direction)
 	addCurrencyWireHints(dataMap, currency)
 
-	extraMeta := map[string]any{"dispute_id": dp.ID}
-	if dp.Charge != "" {
-		extraMeta["charge_id"] = dp.Charge
+	extraMeta := map[string]any{"provider_object": "dispute", "dispute_id": dpID}
+	if chID != "" {
+		extraMeta["charge_id"] = chID
 	}
 	if dp.Reason != "" {
 		extraMeta["reason"] = dp.Reason
 	}
-	eventMeta := buildStripeMetadata(env, currency, extraMeta)
+
+	var entries []domain.LedgerEntry
+	if financial {
+		var (
+			direction   = domain.DirectionDebit
+			status      = domain.StatusSettled
+			entryAmount = amount
+		)
+		if providerType == "charge.dispute.closed" {
+			switch dp.Status {
+			case "won":
+				direction = domain.DirectionCredit
+				status = domain.StatusSettled
+				extraMeta["dispute_outcome"] = "won"
+			case "lost":
+				// Dispute debit was already booked on charge.dispute.created; emit a 0-amount
+				// state-transition entry so transactions.status advances to reversed without
+				// double-counting disputed_amount_minor.
+				direction = domain.DirectionDebit
+				status = domain.StatusReversed
+				entryAmount = 0
+				extraMeta["dispute_outcome"] = "lost"
+				extraMeta["dispute_amount_minor"] = amount
+			}
+		}
+		dataMap["status"] = string(status)
+		dataMap["direction"] = string(direction)
+
+		eventMeta, metaErr := buildStripeMetadata(env, currency, extraMeta)
+		if metaErr != nil {
+			return adapter.NormalizationResult{}, metaErr
+		}
+		dataJSON, jsonErr := marshalJSONObject(dataMap)
+		if jsonErr != nil {
+			return adapter.NormalizationResult{}, jsonErr
+		}
+		entries = []domain.LedgerEntry{
+			newLedgerEntry(input, extObjID, domain.EntryDispute, direction, entryAmount, currency, status, occurredAt, eventMeta),
+		}
+		return adapter.NormalizationResult{
+			Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, extObjID, occurredAt, dataJSON, eventMeta),
+			LedgerEntries: entries,
+		}, nil
+	}
+
+	eventMeta, err := buildStripeMetadata(env, currency, extraMeta)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 	dataJSON, err := marshalJSONObject(dataMap)
 	if err != nil {
 		return adapter.NormalizationResult{}, err
 	}
 
-	entries := []domain.LedgerEntry{
-		newLedgerEntry(input, extObjID, domain.EntryDispute, direction, amount, currency, status, occurredAt, eventMeta),
-	}
 	return adapter.NormalizationResult{
 		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, extObjID, occurredAt, dataJSON, eventMeta),
-		LedgerEntries: entries,
+		LedgerEntries: nil,
 	}, nil
 }
 
@@ -699,8 +976,8 @@ func normalizeTransfer(
 	rawObj json.RawMessage,
 	rawPrev json.RawMessage,
 ) (adapter.NormalizationResult, error) {
-	canonicalType, financial := classifyStripeEventType(providerType, "")
-	if !financial {
+	canonicalType, financial := classifyStripeEventType(providerType, genericObjectHeader{})
+	if canonicalType == domain.EventUnclassified {
 		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
 	}
 
@@ -708,8 +985,13 @@ func normalizeTransfer(
 	if err := decodeStrictJSON(rawObj, &tr); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode transfer: %w", adapter.ErrUnparseablePayload, err)
 	}
-	if strings.TrimSpace(tr.ID) == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: transfer missing id", adapter.ErrUnparseablePayload)
+	trID, err := validateStrictID("transfer.id", tr.ID, true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	destID, err := validateStrictID("transfer.destination", string(tr.Destination), false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
 	amount, err := parseRequiredNonNegativeAmount("transfer.amount", tr.Amount)
@@ -724,48 +1006,42 @@ func normalizeTransfer(
 	direction := domain.DirectionDebit
 	status := domain.StatusSettled
 	entryAmount := amount
+	var (
+		totalReversed   int64
+		reversalID      string
+		isFullReversal  bool
+		isReversalEvent = providerType == "transfer.reversed"
+	)
 
-	if providerType == "transfer.reversed" {
+	if isReversalEvent {
 		direction = domain.DirectionCredit
-		totalReversed, hasTotalRev, revErr := parseOptionalNonNegativeAmount("transfer.amount_reversed", tr.AmountReversed)
+		var revErr error
+		totalReversed, revErr = parseRequiredNonNegativeAmount("transfer.amount_reversed", tr.AmountReversed)
 		if revErr != nil {
 			return adapter.NormalizationResult{}, revErr
 		}
-		if hasTotalRev {
-			entryAmount = totalReversed
+		entryAmount, revErr = resolveTransferReversalDelta(totalReversed, tr.Reversals, rawPrev)
+		if revErr != nil {
+			return adapter.NormalizationResult{}, revErr
 		}
-		if len(bytes.TrimSpace(rawPrev)) > 0 && !bytes.Equal(bytes.TrimSpace(rawPrev), []byte("null")) {
-			var prev transferPreviousAttributes
-			if prevErr := decodeStrictJSON(rawPrev, &prev); prevErr != nil {
-				return adapter.NormalizationResult{}, fmt.Errorf("%w: decode transfer previous_attributes: %w", adapter.ErrUnparseablePayload, prevErr)
+		if tr.Reversals != nil && len(tr.Reversals.Data) > 0 {
+			reversalID, err = validateStrictID("transfer.reversals.data[0].id", tr.Reversals.Data[0].ID, false)
+			if err != nil {
+				return adapter.NormalizationResult{}, err
 			}
-			if prevRev, hasPrev, pErr := parseOptionalNonNegativeAmount("previous_attributes.amount_reversed", prev.AmountReversed); pErr != nil {
-				return adapter.NormalizationResult{}, pErr
-			} else if hasPrev && hasTotalRev {
-				delta, subErr := domain.CheckedSubInt64(totalReversed, prevRev)
-				if subErr != nil || delta < 0 {
-					return adapter.NormalizationResult{}, fmt.Errorf("%w: invalid transfer reversal delta", adapter.ErrUnparseablePayload)
-				}
-				entryAmount = delta
-			}
-		} else if tr.Reversals != nil && len(tr.Reversals.Data) > 0 && tr.Reversals.Data[0].Amount != "" {
-			latestAmt, lErr := parseRequiredNonNegativeAmount("transfer.reversals.data[0].amount", tr.Reversals.Data[0].Amount)
-			if lErr != nil {
-				return adapter.NormalizationResult{}, lErr
-			}
-			entryAmount = latestAmt
 		}
-		if tr.Reversed || (amount > 0 && hasTotalRev && totalReversed >= amount) {
+		isFullReversal = tr.Reversed || (amount > 0 && totalReversed >= amount)
+		if isFullReversal {
 			status = domain.StatusReversed
 		}
 	}
 
 	occurredAt := parseUnixTimestampOrFallback(env.Created, tr.Created, input.RawEventCreatedAt)
 
-	dataMap := baseCanonicalData(env, "transfer", tr.ID)
-	dataMap["transfer_id"] = tr.ID
-	if tr.Destination != "" {
-		dataMap["destination_account_id"] = tr.Destination
+	dataMap := baseCanonicalData(env, "transfer", trID)
+	dataMap["transfer_id"] = trID
+	if destID != "" {
+		dataMap["destination_account_id"] = destID
 	}
 	if tr.TransferGroup != "" {
 		dataMap["transfer_group"] = tr.TransferGroup
@@ -774,25 +1050,77 @@ func normalizeTransfer(
 	dataMap["currency"] = string(currency)
 	dataMap["status"] = string(status)
 	dataMap["direction"] = string(direction)
+	if isReversalEvent {
+		dataMap["reversed_total_minor"] = totalReversed
+		dataMap["transfer_amount_minor"] = amount
+		dataMap["partial_reversal"] = !isFullReversal
+		if reversalID != "" {
+			dataMap["reversal_id"] = reversalID
+		}
+	}
 	addCurrencyWireHints(dataMap, currency)
 
-	extraMeta := map[string]any{}
-	if tr.Destination != "" {
-		extraMeta["destination_account_id"] = tr.Destination
+	extraMeta := map[string]any{"provider_object": "transfer"}
+	if destID != "" {
+		extraMeta["destination_account_id"] = destID
 	}
-	eventMeta := buildStripeMetadata(env, currency, extraMeta)
+	if isReversalEvent {
+		extraMeta["reversed_total_minor"] = totalReversed
+		extraMeta["transfer_amount_minor"] = amount
+		extraMeta["partial_reversal"] = !isFullReversal
+		if reversalID != "" {
+			extraMeta["reversal_id"] = reversalID
+		}
+	}
+	eventMeta, err := buildStripeMetadata(env, currency, extraMeta)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 	dataJSON, err := marshalJSONObject(dataMap)
 	if err != nil {
 		return adapter.NormalizationResult{}, err
 	}
 
-	entries := []domain.LedgerEntry{
-		newLedgerEntry(input, tr.ID, domain.EntryTransfer, direction, entryAmount, currency, status, occurredAt, eventMeta),
+	var entries []domain.LedgerEntry
+	if financial && (!isReversalEvent || entryAmount > 0 || isFullReversal) {
+		entries = []domain.LedgerEntry{
+			newLedgerEntry(input, trID, domain.EntryTransfer, direction, entryAmount, currency, status, occurredAt, eventMeta),
+		}
 	}
 	return adapter.NormalizationResult{
-		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, tr.ID, occurredAt, dataJSON, eventMeta),
+		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, trID, occurredAt, dataJSON, eventMeta),
 		LedgerEntries: entries,
 	}, nil
+}
+
+func resolveTransferReversalDelta(totalReversed int64, reversals *reversalList, rawPrev json.RawMessage) (int64, error) {
+	trimmedPrev := bytes.TrimSpace(rawPrev)
+	hasPrevObj := len(trimmedPrev) > 0 && !bytes.Equal(trimmedPrev, []byte("null"))
+	if hasPrevObj {
+		var prev transferPreviousAttributes
+		if err := decodeStrictJSON(trimmedPrev, &prev); err != nil {
+			return 0, fmt.Errorf("%w: decode transfer previous_attributes: %w", adapter.ErrUnparseablePayload, err)
+		}
+		if prevRev, hasPrevAmt, pErr := parseOptionalNonNegativeAmount("previous_attributes.amount_reversed", prev.AmountReversed); pErr != nil {
+			return 0, pErr
+		} else if hasPrevAmt {
+			delta, subErr := domain.CheckedSubInt64(totalReversed, prevRev)
+			if subErr != nil || delta < 0 {
+				return 0, fmt.Errorf("%w: invalid transfer reversal delta (total=%d, prev=%d)", adapter.ErrUnparseablePayload, totalReversed, prevRev)
+			}
+			return delta, nil
+		}
+		return 0, nil
+	}
+
+	if reversals != nil && len(reversals.Data) > 0 && reversals.Data[0].Amount != "" {
+		latestAmt, err := parseRequiredNonNegativeAmount("transfer.reversals.data[0].amount", reversals.Data[0].Amount)
+		if err != nil {
+			return 0, err
+		}
+		return latestAmt, nil
+	}
+	return totalReversed, nil
 }
 
 func normalizePayout(
@@ -802,8 +1130,8 @@ func normalizePayout(
 	extEventID string,
 	rawObj json.RawMessage,
 ) (adapter.NormalizationResult, error) {
-	canonicalType, financial := classifyStripeEventType(providerType, "")
-	if !financial {
+	canonicalType, financial := classifyStripeEventType(providerType, genericObjectHeader{})
+	if canonicalType == domain.EventUnclassified {
 		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
 	}
 
@@ -811,8 +1139,9 @@ func normalizePayout(
 	if err := decodeStrictJSON(rawObj, &po); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode payout: %w", adapter.ErrUnparseablePayload, err)
 	}
-	if strings.TrimSpace(po.ID) == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: payout missing id", adapter.ErrUnparseablePayload)
+	poID, err := validateStrictID("payout.id", po.ID, true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
 	amount, err := parseRequiredNonNegativeAmount("payout.amount", po.Amount)
@@ -854,8 +1183,8 @@ func normalizePayout(
 
 	occurredAt := parseUnixTimestampOrFallback(env.Created, po.Created, input.RawEventCreatedAt)
 
-	dataMap := baseCanonicalData(env, "payout", po.ID)
-	dataMap["payout_id"] = po.ID
+	dataMap := baseCanonicalData(env, "payout", poID)
+	dataMap["payout_id"] = poID
 	dataMap["amount_minor"] = amount
 	dataMap["currency"] = string(currency)
 	dataMap["status"] = string(status)
@@ -868,17 +1197,23 @@ func normalizePayout(
 	}
 	addCurrencyWireHints(dataMap, currency)
 
-	eventMeta := buildStripeMetadata(env, currency, nil)
+	eventMeta, err := buildStripeMetadata(env, currency, map[string]any{"provider_object": "payout"})
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 	dataJSON, err := marshalJSONObject(dataMap)
 	if err != nil {
 		return adapter.NormalizationResult{}, err
 	}
 
-	entries := []domain.LedgerEntry{
-		newLedgerEntry(input, po.ID, domain.EntryPayout, direction, amount, currency, status, occurredAt, eventMeta),
+	var entries []domain.LedgerEntry
+	if financial {
+		entries = []domain.LedgerEntry{
+			newLedgerEntry(input, poID, domain.EntryPayout, direction, amount, currency, status, occurredAt, eventMeta),
+		}
 	}
 	return adapter.NormalizationResult{
-		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, po.ID, occurredAt, dataJSON, eventMeta),
+		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, poID, occurredAt, dataJSON, eventMeta),
 		LedgerEntries: entries,
 	}, nil
 }
@@ -894,15 +1229,16 @@ func normalizeAccountUpdated(
 	if err := decodeStrictJSON(rawObj, &acct); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode account: %w", adapter.ErrUnparseablePayload, err)
 	}
-	if strings.TrimSpace(acct.ID) == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: account missing id", adapter.ErrUnparseablePayload)
+	acctID, err := validateStrictID("account.id", acct.ID, true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
 	occurredAt := parseUnixTimestampOrFallback(env.Created, acct.Created, input.RawEventCreatedAt)
 
 	// Emit only non-PII operational account capabilities (never owner name/email/tax IDs).
-	dataMap := baseCanonicalData(env, "account", acct.ID)
-	dataMap["account_id"] = acct.ID
+	dataMap := baseCanonicalData(env, "account", acctID)
+	dataMap["account_id"] = acctID
 	dataMap["charges_enabled"] = acct.ChargesEnabled
 	dataMap["payouts_enabled"] = acct.PayoutsEnabled
 	dataMap["details_submitted"] = acct.DetailsSubmit
@@ -922,10 +1258,13 @@ func normalizeAccountUpdated(
 	if err != nil {
 		return adapter.NormalizationResult{}, err
 	}
-	eventMeta := buildStripeMetadata(env, "", nil)
+	eventMeta, err := buildStripeMetadata(env, "", map[string]any{"provider_object": "account"})
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 
 	return adapter.NormalizationResult{
-		Event:         newCanonicalEvent(input, providerType, extEventID, domain.EventAccountUpdated, acct.ID, occurredAt, dataJSON, eventMeta),
+		Event:         newCanonicalEvent(input, providerType, extEventID, domain.EventAccountUpdated, acctID, occurredAt, dataJSON, eventMeta),
 		LedgerEntries: nil, // Non-financial Connect capability update produces zero ledger entries.
 	}, nil
 }
@@ -958,7 +1297,12 @@ func normalizeTreasuryOutboundPayment(
 	rawObj json.RawMessage,
 ) (adapter.NormalizationResult, error) {
 	dir := domain.DirectionDebit
-	if providerType == "treasury.outbound_payment.returned" {
+	// Outbound payment debits FinancialAccount on creation; failed, canceled, and returned
+	// outcomes credit the held/sent funds back to the FinancialAccount (matching payout.*).
+	switch providerType {
+	case "treasury.outbound_payment.failed",
+		"treasury.outbound_payment.canceled",
+		"treasury.outbound_payment.returned":
 		dir = domain.DirectionCredit
 	}
 	return normalizeTreasuryMovement(input, env, providerType, extEventID, rawObj, "treasury.outbound_payment", dir)
@@ -983,8 +1327,8 @@ func normalizeTreasuryMovement(
 	objectKind string,
 	direction domain.Direction,
 ) (adapter.NormalizationResult, error) {
-	canonicalType, financial := classifyStripeEventType(providerType, "")
-	if !financial {
+	canonicalType, financial := classifyStripeEventType(providerType, genericObjectHeader{})
+	if canonicalType == domain.EventUnclassified {
 		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
 	}
 
@@ -992,8 +1336,13 @@ func normalizeTreasuryMovement(
 	if err := decodeStrictJSON(rawObj, &obj); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode %s: %w", adapter.ErrUnparseablePayload, objectKind, err)
 	}
-	if strings.TrimSpace(obj.ID) == "" {
-		return adapter.NormalizationResult{}, fmt.Errorf("%w: %s missing id", adapter.ErrUnparseablePayload, objectKind)
+	objID, err := validateStrictID(objectKind+".id", obj.ID, true)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
+	faID, err := validateStrictID(objectKind+".financial_account", string(obj.FinancialAccount), false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
 	amount, err := parseRequiredNonNegativeAmount(objectKind+".amount", obj.Amount)
@@ -1008,37 +1357,43 @@ func normalizeTreasuryMovement(
 	status := mapTreasuryStatus(providerType, obj.Status)
 	occurredAt := parseUnixTimestampOrFallback(env.Created, obj.Created, input.RawEventCreatedAt)
 
-	dataMap := baseCanonicalData(env, objectKind, obj.ID)
+	dataMap := baseCanonicalData(env, objectKind, objID)
 	dataMap["amount_minor"] = amount
 	dataMap["currency"] = string(currency)
 	dataMap["status"] = string(status)
 	dataMap["direction"] = string(direction)
-	if obj.FinancialAccount != "" {
-		dataMap["financial_account_id"] = obj.FinancialAccount
+	if faID != "" {
+		dataMap["financial_account_id"] = faID
 	}
 	if obj.Network != "" {
 		dataMap["network"] = obj.Network
 	}
 	addCurrencyWireHints(dataMap, currency)
 
-	extraMeta := map[string]any{}
-	if obj.FinancialAccount != "" {
-		extraMeta["financial_account_id"] = obj.FinancialAccount
+	extraMeta := map[string]any{"provider_object": objectKind}
+	if faID != "" {
+		extraMeta["financial_account_id"] = faID
 	}
 	if obj.Network != "" {
 		extraMeta["network"] = obj.Network
 	}
-	eventMeta := buildStripeMetadata(env, currency, extraMeta)
+	eventMeta, err := buildStripeMetadata(env, currency, extraMeta)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 	dataJSON, err := marshalJSONObject(dataMap)
 	if err != nil {
 		return adapter.NormalizationResult{}, err
 	}
 
-	entries := []domain.LedgerEntry{
-		newLedgerEntry(input, obj.ID, domain.EntryTransfer, direction, amount, currency, status, occurredAt, eventMeta),
+	var entries []domain.LedgerEntry
+	if financial {
+		entries = []domain.LedgerEntry{
+			newLedgerEntry(input, objID, domain.EntryTransfer, direction, amount, currency, status, occurredAt, eventMeta),
+		}
 	}
 	return adapter.NormalizationResult{
-		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, obj.ID, occurredAt, dataJSON, eventMeta),
+		Event:         newCanonicalEvent(input, providerType, extEventID, canonicalType, objID, occurredAt, dataJSON, eventMeta),
 		LedgerEntries: entries,
 	}, nil
 }
@@ -1080,7 +1435,10 @@ func normalizeUnclassified(
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode unclassified stripe object: %w", adapter.ErrUnparseablePayload, err)
 	}
 
-	extObjID := strings.TrimSpace(hdr.ID)
+	extObjID, err := validateStrictID("data.object.id", hdr.ID, false)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 	occurredAt := parseUnixTimestampOrFallback(env.Created, hdr.Created, input.RawEventCreatedAt)
 
 	// Emit strictly sanitized metadata (never copying unknown object fields that may contain PII).
@@ -1089,7 +1447,10 @@ func normalizeUnclassified(
 	if err != nil {
 		return adapter.NormalizationResult{}, err
 	}
-	eventMeta := buildStripeMetadata(env, "", nil)
+	eventMeta, err := buildStripeMetadata(env, "", nil)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
+	}
 
 	return adapter.NormalizationResult{
 		Event:         newCanonicalEvent(input, providerType, extEventID, domain.EventUnclassified, extObjID, occurredAt, dataJSON, eventMeta),
@@ -1168,55 +1529,68 @@ func baseCanonicalData(env eventEnvelope, providerObject, objectID string) map[s
 }
 
 func addCurrencyWireHints(m map[string]any, currency domain.Currency) {
-	if isStripeWireZeroDecimalOverride(currency) {
-		m["stripe_wire_zero_decimal"] = true
+	if units, ok := stripeWireMinorUnitsOverride(currency); ok {
+		m["stripe_wire_minor_units"] = units
+		if units == 0 {
+			m["stripe_wire_zero_decimal"] = true
+		}
 	}
 }
 
-func buildStripeMetadata(env eventEnvelope, currency domain.Currency, extra map[string]any) json.RawMessage {
-	m := make(map[string]any, len(extra)+2)
+func buildStripeMetadata(env eventEnvelope, currency domain.Currency, extra map[string]any) (json.RawMessage, error) {
+	m := make(map[string]any, len(extra)+3)
 	for k, v := range extra {
 		m[k] = v
 	}
 	if env.Account != "" {
 		m["stripe_account_id"] = env.Account
 	}
-	if currency != "" && isStripeWireZeroDecimalOverride(currency) {
-		m["stripe_wire_zero_decimal"] = true
+	if currency != "" {
+		if units, ok := stripeWireMinorUnitsOverride(currency); ok {
+			m["stripe_wire_minor_units"] = units
+			if units == 0 {
+				m["stripe_wire_zero_decimal"] = true
+			}
+		}
 	}
 	if len(m) == 0 {
-		return nil
+		return nil, nil
 	}
-	raw, err := json.Marshal(m)
-	if err != nil {
-		return nil
-	}
-	return raw
+	return marshalJSONObject(m)
 }
 
 func marshalJSONObject(m map[string]any) (json.RawMessage, error) {
 	raw, err := json.Marshal(m)
 	if err != nil {
-		return nil, fmt.Errorf("marshal canonical data: %w", err)
+		return nil, fmt.Errorf("%w: marshal canonical json: %w", adapter.ErrUnparseablePayload, err)
+	}
+	if valErr := domain.ValidateJSONBObject(raw); valErr != nil {
+		return nil, fmt.Errorf("%w: canonical json invalid for JSONB: %w", adapter.ErrUnparseablePayload, valErr)
 	}
 	return raw, nil
 }
 
-func extractDisputeStatus(rawData json.RawMessage) string {
+func extractObjectHeader(rawData json.RawMessage) (genericObjectHeader, error) {
 	var dataEnv eventDataEnvelope
 	if err := decodeStrictJSON(rawData, &dataEnv); err != nil {
-		return ""
+		return genericObjectHeader{}, err
+	}
+	if len(bytes.TrimSpace(dataEnv.Object)) == 0 {
+		return genericObjectHeader{}, errors.New("missing stripe data.object")
 	}
 	var hdr genericObjectHeader
 	if err := decodeStrictJSON(dataEnv.Object, &hdr); err != nil {
-		return ""
+		return genericObjectHeader{}, err
 	}
-	return strings.TrimSpace(hdr.Status)
+	return hdr, nil
 }
 
 func validateEventID(id string) error {
 	if id == "" {
 		return fmt.Errorf("%w: missing Stripe event id", adapter.ErrInvalidPayload)
+	}
+	if strings.TrimSpace(id) != id {
+		return fmt.Errorf("%w: Stripe event id must not have leading/trailing whitespace", adapter.ErrInvalidPayload)
 	}
 	if len(id) > domain.MaxExternalIDLength {
 		return fmt.Errorf("%w: Stripe event id exceeds %d bytes", adapter.ErrInvalidPayload, domain.MaxExternalIDLength)

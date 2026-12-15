@@ -14,13 +14,53 @@ import (
 	"github.com/edward-sf/baas.to/internal/domain"
 )
 
-// stripeWireZeroDecimalOverrides captures currencies where Stripe's wire minor-unit
-// exponent differs from ISO-4217 (notably MGA, which ISO-4217 lists with 2 minor units
-// while Stripe transmits MGA amounts as zero-decimal integers on the wire).
-// All amounts are preserved directly as Stripe's exact int64 wire minor units without
-// scaling, and this metadata flag lets downstream consumers format MGA accurately.
-func isStripeWireZeroDecimalOverride(c domain.Currency) bool {
-	return c == domain.Currency("MGA")
+// stripeWireMinorUnitsOverride returns Stripe's wire minor-unit exponent whenever it
+// differs from ISO-4217:
+//   - MGA: ISO-4217 defines 2 minor units, while Stripe transmits 0-decimal integers.
+//   - ISK, UGX: ISO-4217 defines 0 minor units, while Stripe transmits 2-decimal integers.
+//
+// All amounts are preserved directly as Stripe's exact int64 wire minor units without scaling;
+// emitting these hints allows downstream formatters to display exact decimal values.
+func stripeWireMinorUnitsOverride(c domain.Currency) (minorUnits int, overridden bool) {
+	switch c {
+	case domain.Currency("MGA"):
+		return 0, true
+	case domain.Currency("ISK"), domain.Currency("UGX"):
+		return 2, true
+	default:
+		return 0, false
+	}
+}
+
+// expandableID decodes Stripe fields that may be null, a plain string ID, or an
+// expanded JSON object containing {"id": "..."}.
+type expandableID string
+
+func (e *expandableID) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*e = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*e = expandableID(s)
+		return nil
+	}
+	if trimmed[0] == '{' {
+		var obj struct {
+			ID string `json:"id"`
+		}
+		if err := decodeStrictJSON(trimmed, &obj); err != nil {
+			return err
+		}
+		*e = expandableID(obj.ID)
+		return nil
+	}
+	return errors.New("expected string, null, or expanded object with id")
 }
 
 // eventEnvelope represents the top-level Stripe webhook JSON object.
@@ -41,24 +81,25 @@ type eventDataEnvelope struct {
 }
 
 type genericObjectHeader struct {
-	ID      string      `json:"id"`
-	Object  string      `json:"object"`
-	Created json.Number `json:"created"`
-	Status  string      `json:"status"`
+	ID       string      `json:"id"`
+	Object   string      `json:"object"`
+	Created  json.Number `json:"created"`
+	Status   string      `json:"status"`
+	Captured *bool       `json:"captured"`
 }
 
 type paymentIntentObject struct {
-	ID                   string      `json:"id"`
-	Object               string      `json:"object"`
-	Amount               json.Number `json:"amount"`
-	AmountCapturable     json.Number `json:"amount_capturable"`
-	AmountReceived       json.Number `json:"amount_received"`
-	ApplicationFeeAmount json.Number `json:"application_fee_amount"`
-	Currency             string      `json:"currency"`
-	Status               string      `json:"status"`
-	CancellationReason   string      `json:"cancellation_reason"`
-	LatestCharge         string      `json:"latest_charge"`
-	Created              json.Number `json:"created"`
+	ID                   string       `json:"id"`
+	Object               string       `json:"object"`
+	Amount               json.Number  `json:"amount"`
+	AmountCapturable     json.Number  `json:"amount_capturable"`
+	AmountReceived       json.Number  `json:"amount_received"`
+	ApplicationFeeAmount json.Number  `json:"application_fee_amount"`
+	Currency             string       `json:"currency"`
+	Status               string       `json:"status"`
+	CancellationReason   string       `json:"cancellation_reason"`
+	LatestCharge         expandableID `json:"latest_charge"`
+	Created              json.Number  `json:"created"`
 }
 
 type chargeObject struct {
@@ -71,14 +112,22 @@ type chargeObject struct {
 	BalanceTransaction   json.RawMessage `json:"balance_transaction"`
 	Currency             string          `json:"currency"`
 	Paid                 bool            `json:"paid"`
-	Captured             bool            `json:"captured"`
+	Captured             *bool           `json:"captured"`
 	Refunded             bool            `json:"refunded"`
 	Disputed             bool            `json:"disputed"`
-	PaymentIntent        string          `json:"payment_intent"`
+	PaymentIntent        expandableID    `json:"payment_intent"`
 	Status               string          `json:"status"`
 	FailureCode          string          `json:"failure_code"`
 	Created              json.Number     `json:"created"`
 	Refunds              *refundList     `json:"refunds"`
+}
+
+func (c chargeObject) isCaptured() bool {
+	if c.Captured != nil {
+		return *c.Captured
+	}
+	// If captured field is omitted in minimal synthetic payloads, assume captured unless amount_captured is explicitly 0.
+	return c.AmountCaptured != "0"
 }
 
 type chargePreviousAttributes struct {
@@ -96,24 +145,50 @@ type refundItem struct {
 	Status string      `json:"status"`
 }
 
+type refundObject struct {
+	ID            string       `json:"id"`
+	Object        string       `json:"object"`
+	Amount        json.Number  `json:"amount"`
+	Currency      string       `json:"currency"`
+	Charge        expandableID `json:"charge"`
+	PaymentIntent expandableID `json:"payment_intent"`
+	Reason        string       `json:"reason"`
+	FailureReason string       `json:"failure_reason"`
+	Status        string       `json:"status"`
+	Created       json.Number  `json:"created"`
+}
+
 type balanceTransactionObject struct {
-	ID       string      `json:"id"`
+	ID         string                        `json:"id"`
+	Amount     json.Number                   `json:"amount"`
+	Fee        json.Number                   `json:"fee"`
+	Net        json.Number                   `json:"net"`
+	Currency   string                        `json:"currency"`
+	FeeDetails []balanceTransactionFeeDetail `json:"fee_details"`
+}
+
+type balanceTransactionFeeDetail struct {
 	Amount   json.Number `json:"amount"`
-	Fee      json.Number `json:"fee"`
-	Net      json.Number `json:"net"`
 	Currency string      `json:"currency"`
+	Type     string      `json:"type"`
+}
+
+type stripeFeeItem struct {
+	Amount   int64
+	Currency domain.Currency
+	FeeKind  string
 }
 
 type disputeObject struct {
-	ID            string      `json:"id"`
-	Object        string      `json:"object"`
-	Amount        json.Number `json:"amount"`
-	Currency      string      `json:"currency"`
-	Charge        string      `json:"charge"`
-	PaymentIntent string      `json:"payment_intent"`
-	Reason        string      `json:"reason"`
-	Status        string      `json:"status"`
-	Created       json.Number `json:"created"`
+	ID            string       `json:"id"`
+	Object        string       `json:"object"`
+	Amount        json.Number  `json:"amount"`
+	Currency      string       `json:"currency"`
+	Charge        expandableID `json:"charge"`
+	PaymentIntent expandableID `json:"payment_intent"`
+	Reason        string       `json:"reason"`
+	Status        string       `json:"status"`
+	Created       json.Number  `json:"created"`
 }
 
 type transferObject struct {
@@ -122,7 +197,7 @@ type transferObject struct {
 	Amount         json.Number   `json:"amount"`
 	AmountReversed json.Number   `json:"amount_reversed"`
 	Currency       string        `json:"currency"`
-	Destination    string        `json:"destination"`
+	Destination    expandableID  `json:"destination"`
 	Reversed       bool          `json:"reversed"`
 	SourceType     string        `json:"source_type"`
 	TransferGroup  string        `json:"transfer_group"`
@@ -169,28 +244,23 @@ type accountObject struct {
 }
 
 type treasuryObject struct {
-	ID               string      `json:"id"`
-	Object           string      `json:"object"`
-	Amount           json.Number `json:"amount"`
-	Currency         string      `json:"currency"`
-	FinancialAccount string      `json:"financial_account"`
-	Status           string      `json:"status"`
-	Network          string      `json:"network"`
-	Created          json.Number `json:"created"`
+	ID               string       `json:"id"`
+	Object           string       `json:"object"`
+	Amount           json.Number  `json:"amount"`
+	Currency         string       `json:"currency"`
+	FinancialAccount expandableID `json:"financial_account"`
+	Status           string       `json:"status"`
+	Network          string       `json:"network"`
+	Created          json.Number  `json:"created"`
 }
 
-// decodeStrictJSON decodes a single JSON object using json.Decoder.UseNumber() so
+// decodeStrictJSON validates PostgreSQL-JSONB safety (UTF-8, single JSON object,
+// zero \u0000 Unicode NUL escapes) and decodes using json.Decoder.UseNumber() so
 // numeric fields are never coerced through float64.
 func decodeStrictJSON(raw []byte, dst any) error {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return errors.New("empty JSON payload")
-	}
-	if !utf8.Valid(trimmed) {
-		return errors.New("JSON payload must be valid UTF-8")
-	}
-	if trimmed[0] != '{' {
-		return errors.New("JSON payload must be an object")
+	if err := domain.ValidateJSONBObject(trimmed); err != nil {
+		return err
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
@@ -252,42 +322,137 @@ func parseCurrencyOrErr(raw string) (domain.Currency, error) {
 	return c, nil
 }
 
+func validateStrictID(field, value string, required bool) (string, error) {
+	if value == "" {
+		if required {
+			return "", fmt.Errorf("%w: missing %s", adapter.ErrUnparseablePayload, field)
+		}
+		return "", nil
+	}
+	if strings.TrimSpace(value) == "" || strings.TrimSpace(value) != value {
+		return "", fmt.Errorf("%w: %s must not have leading/trailing whitespace", adapter.ErrUnparseablePayload, field)
+	}
+	if len(value) > domain.MaxExternalIDLength {
+		return "", fmt.Errorf("%w: %s exceeds max length %d", adapter.ErrUnparseablePayload, field, domain.MaxExternalIDLength)
+	}
+	if !utf8.ValidString(value) {
+		return "", fmt.Errorf("%w: %s must be valid UTF-8", adapter.ErrUnparseablePayload, field)
+	}
+	for i := range len(value) {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return "", fmt.Errorf("%w: %s must not contain control characters", adapter.ErrUnparseablePayload, field)
+		}
+	}
+	return value, nil
+}
+
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
+		if v != "" {
+			return v
 		}
 	}
 	return ""
 }
 
-func parseBalanceTransactionFee(raw json.RawMessage, fallbackCurrency domain.Currency) (amount int64, currency domain.Currency, ok bool, err error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] == '"' {
-		// Unexpanded balance_transaction ID string or absent.
-		return 0, "", false, nil
+// resolveChargeFees deduplicates Stripe Connect application_fee_amount against
+// expanded balance_transaction.fee_details[] / balance_transaction.fee so fees are never double-counted.
+func resolveChargeFees(
+	rawBT json.RawMessage,
+	chargeCurrency domain.Currency,
+	appFee int64,
+	hasAppFee bool,
+) ([]stripeFeeItem, error) {
+	trimmed := bytes.TrimSpace(rawBT)
+	hasExpandedBT := len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && trimmed[0] != '"'
+
+	if !hasExpandedBT {
+		if hasAppFee && appFee > 0 {
+			return []stripeFeeItem{{Amount: appFee, Currency: chargeCurrency, FeeKind: "application_fee"}}, nil
+		}
+		return nil, nil
 	}
+
 	if trimmed[0] != '{' {
-		return 0, "", false, fmt.Errorf("%w: invalid balance_transaction field", adapter.ErrUnparseablePayload)
+		return nil, fmt.Errorf("%w: invalid balance_transaction field", adapter.ErrUnparseablePayload)
 	}
 	var bt balanceTransactionObject
-	if decErr := decodeStrictJSON(trimmed, &bt); decErr != nil {
-		return 0, "", false, fmt.Errorf("%w: decode balance_transaction: %w", adapter.ErrUnparseablePayload, decErr)
+	if err := decodeStrictJSON(trimmed, &bt); err != nil {
+		return nil, fmt.Errorf("%w: decode balance_transaction: %w", adapter.ErrUnparseablePayload, err)
 	}
-	fee, present, feeErr := parseOptionalNonNegativeAmount("balance_transaction.fee", bt.Fee)
-	if feeErr != nil {
-		return 0, "", false, feeErr
-	}
-	if !present || fee == 0 {
-		return 0, "", false, nil
-	}
-	feeCurrency := fallbackCurrency
+
+	btCurrency := chargeCurrency
 	if strings.TrimSpace(bt.Currency) != "" {
 		parsedCur, curErr := parseCurrencyOrErr(bt.Currency)
 		if curErr != nil {
-			return 0, "", false, curErr
+			return nil, curErr
 		}
-		feeCurrency = parsedCur
+		btCurrency = parsedCur
 	}
-	return fee, feeCurrency, true, nil
+
+	// Priority 1: Structured fee_details[] explicitly breaks down stripe_fee, application_fee, and tax.
+	if len(bt.FeeDetails) > 0 {
+		items := make([]stripeFeeItem, 0, len(bt.FeeDetails)+1)
+		sawAppFee := false
+		for i, detail := range bt.FeeDetails {
+			amt, amtErr := parseRequiredNonNegativeAmount(fmt.Sprintf("balance_transaction.fee_details[%d].amount", i), detail.Amount)
+			if amtErr != nil {
+				return nil, amtErr
+			}
+			if amt == 0 {
+				continue
+			}
+			cur := btCurrency
+			if strings.TrimSpace(detail.Currency) != "" {
+				parsedCur, curErr := parseCurrencyOrErr(detail.Currency)
+				if curErr != nil {
+					return nil, curErr
+				}
+				cur = parsedCur
+			}
+			kind := strings.TrimSpace(detail.Type)
+			if kind == "" {
+				kind = "stripe_fee"
+			}
+			if kind == "application_fee" {
+				sawAppFee = true
+			}
+			items = append(items, stripeFeeItem{Amount: amt, Currency: cur, FeeKind: kind})
+		}
+		if hasAppFee && appFee > 0 && !sawAppFee {
+			items = append(items, stripeFeeItem{Amount: appFee, Currency: chargeCurrency, FeeKind: "application_fee"})
+		}
+		return items, nil
+	}
+
+	// Priority 2: Aggregate balance_transaction.fee without fee_details[].
+	// In Stripe Connect, balance_transaction.fee already includes application_fee when in the same currency.
+	totalBTFee, hasBTFee, feeErr := parseOptionalNonNegativeAmount("balance_transaction.fee", bt.Fee)
+	if feeErr != nil {
+		return nil, feeErr
+	}
+
+	var items []stripeFeeItem
+	if hasAppFee && appFee > 0 {
+		items = append(items, stripeFeeItem{Amount: appFee, Currency: chargeCurrency, FeeKind: "application_fee"})
+		if hasBTFee && totalBTFee > 0 {
+			if btCurrency == chargeCurrency && totalBTFee >= appFee {
+				processingRemainder, subErr := domain.CheckedSubInt64(totalBTFee, appFee)
+				if subErr != nil {
+					return nil, fmt.Errorf("%w: compute processing fee remainder: %w", adapter.ErrUnparseablePayload, subErr)
+				}
+				if processingRemainder > 0 {
+					items = append(items, stripeFeeItem{Amount: processingRemainder, Currency: btCurrency, FeeKind: "stripe_processing_fee"})
+				}
+			} else {
+				items = append(items, stripeFeeItem{Amount: totalBTFee, Currency: btCurrency, FeeKind: "stripe_processing_fee"})
+			}
+		}
+		return items, nil
+	}
+
+	if hasBTFee && totalBTFee > 0 {
+		items = append(items, stripeFeeItem{Amount: totalBTFee, Currency: btCurrency, FeeKind: "stripe_processing_fee"})
+	}
+	return items, nil
 }

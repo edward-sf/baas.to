@@ -16,6 +16,7 @@ import (
 	"github.com/edward-sf/baas.to/internal/adapter/stripe"
 	"github.com/edward-sf/baas.to/internal/db"
 	"github.com/edward-sf/baas.to/internal/domain"
+	"github.com/edward-sf/baas.to/internal/ingest"
 )
 
 type expectedEntry struct {
@@ -45,17 +46,16 @@ func newTestRegistry(t *testing.T) *adapter.Registry {
 	return reg
 }
 
-func normalizeFixture(t *testing.T, reg *adapter.Registry, name string) adapter.NormalizationResult {
+func normalizeRaw(t *testing.T, reg *adapter.Registry, raw []byte) adapter.NormalizationResult {
 	t.Helper()
-	raw := loadFixture(t, name)
 	stripeAdapter := stripe.New()
 	eventID, err := stripeAdapter.ExtractEventID(t.Context(), adapter.ExtractInput{RawBody: raw})
 	if err != nil {
-		t.Fatalf("%s: ExtractEventID() error = %v", name, err)
+		t.Fatalf("ExtractEventID() error = %v", err)
 	}
 	classified, err := stripeAdapter.ClassifyEvent(t.Context(), adapter.ClassifyInput{RawBody: raw})
 	if err != nil {
-		t.Fatalf("%s: ClassifyEvent() error = %v", name, err)
+		t.Fatalf("ClassifyEvent() error = %v", err)
 	}
 	res, err := reg.NormalizeAndValidate(t.Context(), adapter.ProviderStripe, adapter.NormalizeInput{
 		TenantID:          uuid.Must(uuid.NewV7()),
@@ -68,12 +68,17 @@ func normalizeFixture(t *testing.T, reg *adapter.Registry, name string) adapter.
 		RawBody:           raw,
 	})
 	if err != nil {
-		t.Fatalf("%s: NormalizeAndValidate() error = %v", name, err)
+		t.Fatalf("NormalizeAndValidate() error = %v", err)
 	}
 	return res
 }
 
-func TestGoldenFixturesAll32(t *testing.T) {
+func normalizeFixture(t *testing.T, reg *adapter.Registry, name string) adapter.NormalizationResult {
+	t.Helper()
+	return normalizeRaw(t, reg, loadFixture(t, name))
+}
+
+func TestGoldenFixturesAll38(t *testing.T) {
 	t.Parallel()
 
 	reg := newTestRegistry(t)
@@ -149,8 +154,8 @@ func TestGoldenFixturesAll32(t *testing.T) {
 			wantEntries: []expectedEntry{
 				{extObjID: "pi_syn_mga_006", entryType: domain.EntrySettlement, direction: domain.DirectionCredit, amountMinor: 25000, currency: domain.Currency("MGA"), status: domain.StatusSettled},
 			},
-			wantDataContain: []string{`"stripe_wire_zero_decimal":true`},
-			wantMetaContain: []string{`"stripe_wire_zero_decimal":true`},
+			wantDataContain: []string{`"stripe_wire_zero_decimal":true`, `"stripe_wire_minor_units":0`},
+			wantMetaContain: []string{`"stripe_wire_zero_decimal":true`, `"stripe_wire_minor_units":0`},
 		},
 		{
 			fixture:       "07_payment_intent_succeeded_connect_app_fee.json",
@@ -201,10 +206,11 @@ func TestGoldenFixturesAll32(t *testing.T) {
 			wantEventType: domain.EventPaymentSucceeded,
 			wantFinancial: true,
 			wantExtObjID:  "pi_syn_fee_011",
+			// fee_details[] decomposes fee=470 into stripe_fee=320 + application_fee=150 with zero double-counting of charge.application_fee_amount.
 			wantEntries: []expectedEntry{
 				{extObjID: "pi_syn_fee_011", entryType: domain.EntrySettlement, direction: domain.DirectionCredit, amountMinor: 10000, currency: domain.CurrencyUSD, status: domain.StatusSettled},
-				{extObjID: "pi_syn_fee_011", entryType: domain.EntryFee, direction: domain.DirectionDebit, amountMinor: 150, currency: domain.CurrencyUSD, status: domain.StatusSettled},
 				{extObjID: "pi_syn_fee_011", entryType: domain.EntryFee, direction: domain.DirectionDebit, amountMinor: 320, currency: domain.CurrencyUSD, status: domain.StatusSettled},
+				{extObjID: "pi_syn_fee_011", entryType: domain.EntryFee, direction: domain.DirectionDebit, amountMinor: 150, currency: domain.CurrencyUSD, status: domain.StatusSettled},
 			},
 			wantDataContain: []string{`"processing_fee_minor":320`, `"application_fee_minor":150`},
 		},
@@ -277,9 +283,11 @@ func TestGoldenFixturesAll32(t *testing.T) {
 			wantEventType: domain.EventDisputeLost,
 			wantFinancial: true,
 			wantExtObjID:  "pi_syn_001",
+			// Closed(lost) transitions status -> reversed with 0 additional debit so disputed_amount_minor is never doubled.
 			wantEntries: []expectedEntry{
-				{extObjID: "pi_syn_001", entryType: domain.EntryDispute, direction: domain.DirectionDebit, amountMinor: 5000, currency: domain.CurrencyUSD, status: domain.StatusReversed},
+				{extObjID: "pi_syn_001", entryType: domain.EntryDispute, direction: domain.DirectionDebit, amountMinor: 0, currency: domain.CurrencyUSD, status: domain.StatusReversed},
 			},
+			wantMetaContain: []string{`"dispute_outcome":"lost"`, `"dispute_amount_minor":5000`},
 		},
 		{
 			fixture:       "19_transfer_created.json",
@@ -301,6 +309,8 @@ func TestGoldenFixturesAll32(t *testing.T) {
 			wantEntries: []expectedEntry{
 				{extObjID: "tr_syn_019", entryType: domain.EntryTransfer, direction: domain.DirectionCredit, amountMinor: 2000, currency: domain.CurrencyUSD, status: domain.StatusSettled},
 			},
+			wantDataContain: []string{`"reversal_id":"trr_syn_020"`, `"reversed_total_minor":3500`, `"partial_reversal":true`},
+			wantMetaContain: []string{`"reversal_id":"trr_syn_020"`, `"reversed_total_minor":3500`, `"partial_reversal":true`},
 		},
 		{
 			fixture:       "21_payout_created.json",
@@ -420,9 +430,70 @@ func TestGoldenFixturesAll32(t *testing.T) {
 			wantExtObjID:  "cus_syn_032",
 			wantEntries:   nil,
 		},
+		{
+			fixture:       "33_charge_succeeded_uncaptured_manual_auth.json",
+			wantEventID:   "evt_syn_ch_manual_auth_33",
+			wantEventType: domain.EventPaymentAuthorized,
+			wantFinancial: true,
+			wantExtObjID:  "pi_syn_auth_033",
+			// Manual-capture charge.succeeded (captured:false) records authorization only (no settlement or fees).
+			wantEntries: []expectedEntry{
+				{extObjID: "pi_syn_auth_033", entryType: domain.EntryAuthorization, direction: domain.DirectionCredit, amountMinor: 7500, currency: domain.CurrencyUSD, status: domain.StatusAuthorized},
+			},
+			wantDataContain: []string{`"captured":false`},
+		},
+		{
+			fixture:       "34_charge_expired.json",
+			wantEventID:   "evt_syn_ch_expired_34",
+			wantEventType: domain.EventPaymentCanceled,
+			wantFinancial: true,
+			wantExtObjID:  "pi_syn_auth_033",
+			wantEntries: []expectedEntry{
+				{extObjID: "pi_syn_auth_033", entryType: domain.EntryAuthorization, direction: domain.DirectionCredit, amountMinor: 7500, currency: domain.CurrencyUSD, status: domain.StatusCanceled},
+			},
+		},
+		{
+			fixture:       "35_refund_failed_async.json",
+			wantEventID:   "evt_syn_rf_failed_35",
+			wantEventType: domain.EventRefundFailed,
+			wantFinancial: true,
+			wantExtObjID:  "pi_syn_001",
+			wantEntries: []expectedEntry{
+				{extObjID: "pi_syn_001", entryType: domain.EntryRefund, direction: domain.DirectionCredit, amountMinor: 1500, currency: domain.CurrencyUSD, status: domain.StatusSettled},
+			},
+			wantDataContain: []string{`"failure_reason":"expired_or_canceled_card"`},
+		},
+		{
+			fixture:         "36_charge_dispute_warning_inquiry.json",
+			wantEventID:     "evt_syn_dp_inquiry_36",
+			wantEventType:   domain.EventDisputeCreated,
+			wantFinancial:   false,
+			wantExtObjID:    "pi_syn_001",
+			wantEntries:     nil,
+			wantDataContain: []string{`"inquiry":true`},
+		},
+		{
+			fixture:       "37_treasury_received_credit_failed.json",
+			wantEventID:   "evt_syn_rc_failed_37",
+			wantEventType: domain.EventTreasuryCreditFailed,
+			wantFinancial: true,
+			wantExtObjID:  "rc_syn_037",
+			wantEntries: []expectedEntry{
+				{extObjID: "rc_syn_037", entryType: domain.EntryTransfer, direction: domain.DirectionCredit, amountMinor: 40000, currency: domain.CurrencyUSD, status: domain.StatusFailed},
+			},
+		},
+		{
+			fixture:       "38_treasury_outbound_payment_failed.json",
+			wantEventID:   "evt_syn_obp_failed_38",
+			wantEventType: domain.EventTreasuryOutboundPaymentFailed,
+			wantFinancial: true,
+			wantExtObjID:  "obp_syn_038",
+			wantEntries: []expectedEntry{
+				{extObjID: "obp_syn_038", entryType: domain.EntryTransfer, direction: domain.DirectionCredit, amountMinor: 60000, currency: domain.CurrencyUSD, status: domain.StatusFailed},
+			},
+		},
 	}
 
-	// Ensure every golden fixture file on disk is covered by the test matrix.
 	entries, err := os.ReadDir("testdata")
 	if err != nil {
 		t.Fatalf("ReadDir(testdata) error = %v", err)
@@ -436,7 +507,7 @@ func TestGoldenFixturesAll32(t *testing.T) {
 		"synthetic_charge_pii@example.invalid",
 		"synthetic_owner_pii@example.invalid",
 		"synthetic_customer_pii@example.invalid",
-		"+15550199999",
+		"+15550100199",
 		"Synthetic Merchant LLC",
 	}
 
@@ -497,7 +568,6 @@ func TestGoldenFixturesAll32(t *testing.T) {
 				}
 			}
 
-			// Verify zero raw PII leaked into canonical Data or Metadata.
 			for _, pii := range piiTokens {
 				if strings.Contains(dataStr, pii) || strings.Contains(metaStr, pii) {
 					t.Fatalf("canonical event leaked PII %q (data=%s, meta=%s)", pii, dataStr, metaStr)
@@ -513,7 +583,6 @@ func TestOutOfOrderAndMultiStepFinancialSequences(t *testing.T) {
 	reg := newTestRegistry(t)
 
 	// 1. Out-of-order Payments arrival: succeeded arrives BEFORE created, authorized, captured, and failed.
-	// Projected status must stay strictly settled (never regress).
 	var projected domain.TransactionStatus
 	for _, fixture := range []string{
 		"04_payment_intent_succeeded.json",
@@ -532,15 +601,21 @@ func TestOutOfOrderAndMultiStepFinancialSequences(t *testing.T) {
 		t.Fatalf("out-of-order Payments projected status = %q, want settled", projected)
 	}
 
-	// 2. PaymentIntent customer card retry: failed -> succeeded advances cleanly.
+	// 2. Manual-capture auth -> auth expired (authorized -> canceled) succeeds cleanly.
+	manualAuth := normalizeFixture(t, reg, "33_charge_succeeded_uncaptured_manual_auth.json")
+	expired := normalizeFixture(t, reg, "34_charge_expired.json")
+	if !domain.CanTransition(manualAuth.LedgerEntries[0].Status, expired.LedgerEntries[0].Status) {
+		t.Fatal("expected manual-capture authorized -> canceled on charge.expired to be allowed")
+	}
+
+	// 3. PaymentIntent customer card retry: failed -> succeeded advances cleanly.
 	failedRes := normalizeFixture(t, reg, "08_payment_intent_payment_failed.json")
 	succeededRes := normalizeFixture(t, reg, "04_payment_intent_succeeded.json")
 	if !domain.CanTransition(failedRes.LedgerEntries[0].Status, succeededRes.LedgerEntries[0].Status) {
 		t.Fatal("expected failed -> settled retry transition to be allowed")
 	}
 
-	// 3. Sequential partial refunds accumulate exact integer delta (1000 + 1500 + 2500 == 5000)
-	// and transition settled -> settled -> reversed.
+	// 4. Sequential partial refunds accumulate exact integer delta (1000 + 1500 + 2500 == 5000).
 	status := domain.StatusSettled
 	var cumulativeRefund int64
 	for _, fixture := range []string{
@@ -566,18 +641,18 @@ func TestOutOfOrderAndMultiStepFinancialSequences(t *testing.T) {
 		t.Fatalf("post-full-refund status = %q, want reversed", status)
 	}
 
-	// 4. Dispute lost transitions settled -> reversed; dispute won keeps settled.
+	// 5. Dispute lifecycle never double-debits: created (5000 debit) + closed(lost) (0 debit, reversed) == 5000 total!
 	disputeCreated := normalizeFixture(t, reg, "16_charge_dispute_created.json")
-	disputeWon := normalizeFixture(t, reg, "17_charge_dispute_closed_won.json")
 	disputeLost := normalizeFixture(t, reg, "18_charge_dispute_closed_lost.json")
-	if disputeCreated.LedgerEntries[0].Status != domain.StatusSettled || disputeWon.LedgerEntries[0].Status != domain.StatusSettled {
-		t.Fatal("dispute created/won should preserve settled status")
+	totalDisputed, err := domain.CheckedAddInt64(disputeCreated.LedgerEntries[0].AmountMinor, disputeLost.LedgerEntries[0].AmountMinor)
+	if err != nil || totalDisputed != 5000 {
+		t.Fatalf("total disputed amount = (%d, %v), want 5000 without double-debit", totalDisputed, err)
 	}
 	if !domain.CanTransition(domain.StatusSettled, disputeLost.LedgerEntries[0].Status) || disputeLost.LedgerEntries[0].Status != domain.StatusReversed {
 		t.Fatal("dispute lost should transition settled -> reversed")
 	}
 
-	// 5. Treasury outbound payment lifecycle: created (pending) -> posted (settled) -> returned (reversed, credit).
+	// 6. Treasury outbound payment lifecycle: created (pending) -> posted (settled) -> returned (reversed, credit).
 	treasuryStatus := domain.TransactionStatus("")
 	for _, fixture := range []string{
 		"27_treasury_outbound_payment_created.json",
@@ -593,6 +668,82 @@ func TestOutOfOrderAndMultiStepFinancialSequences(t *testing.T) {
 	}
 	if treasuryStatus != domain.StatusReversed {
 		t.Fatalf("Treasury outbound payment final status = %q, want reversed", treasuryStatus)
+	}
+}
+
+func TestStripeEdgeCasesAccountingAndProtocol(t *testing.T) {
+	t.Parallel()
+
+	reg := newTestRegistry(t)
+
+	// 1. charge.refunded with previous_attributes omitting amount_refunded emits 0 delta and NO ledger entry (no double-count!).
+	noAmtPrev := []byte(`{"id":"evt_edge_1","object":"event","type":"charge.refunded","created":1735689600,"data":{"object":{"id":"ch_edge_1","amount":5000,"amount_captured":5000,"amount_refunded":2500,"currency":"usd","refunded":false},"previous_attributes":{"description":"updated"}}}`)
+	resNoAmt := normalizeRaw(t, reg, noAmtPrev)
+	if len(resNoAmt.LedgerEntries) != 0 {
+		t.Fatalf("expected 0 ledger entries when previous_attributes omits amount_refunded, got %d", len(resNoAmt.LedgerEntries))
+	}
+
+	// 2. Partial-capture full refund (amount=5000, amount_captured=3000, amount_refunded=3000) -> StatusReversed.
+	partialCapFullRefund := []byte(`{"id":"evt_edge_2","object":"event","type":"charge.refunded","created":1735689600,"data":{"object":{"id":"ch_edge_2","amount":5000,"amount_captured":3000,"amount_refunded":3000,"currency":"usd","refunded":false},"previous_attributes":{"amount_refunded":0}}}`)
+	resPartialCap := normalizeRaw(t, reg, partialCapFullRefund)
+	if len(resPartialCap.LedgerEntries) != 1 || resPartialCap.LedgerEntries[0].Status != domain.StatusReversed || resPartialCap.LedgerEntries[0].AmountMinor != 3000 {
+		t.Fatalf("partial-capture full refund = %+v, want StatusReversed 3000", resPartialCap.LedgerEntries)
+	}
+
+	// 3. charge.succeeded with aggregate balance_transaction.fee (no fee_details[]) + application_fee_amount does not double-count.
+	aggFee := []byte(`{"id":"evt_edge_3","object":"event","type":"charge.succeeded","created":1735689600,"data":{"object":{"id":"ch_edge_3","amount":10000,"amount_captured":10000,"captured":true,"application_fee_amount":200,"balance_transaction":{"id":"txn_3","fee":520,"currency":"usd"},"currency":"usd"}}}`)
+	resAggFee := normalizeRaw(t, reg, aggFee)
+	if len(resAggFee.LedgerEntries) != 3 {
+		t.Fatalf("aggregate fee entries = %d, want 3 (settlement + app_fee 200 + processing remainder 320)", len(resAggFee.LedgerEntries))
+	}
+	if resAggFee.LedgerEntries[1].AmountMinor != 200 || resAggFee.LedgerEntries[2].AmountMinor != 320 {
+		t.Fatalf("aggregate fee split = (%d, %d), want (200, 320)", resAggFee.LedgerEntries[1].AmountMinor, resAggFee.LedgerEntries[2].AmountMinor)
+	}
+
+	// 4. Non-monetary updates (dispute.updated, dispute.funds_withdrawn, dispute.funds_reinstated, transfer.updated, payout.updated, treasury ETA) emit 0 ledger entries.
+	nonMonetary := []string{
+		`{"id":"evt_nm_1","object":"event","type":"charge.dispute.updated","created":1735689600,"data":{"object":{"id":"dp_nm_1","amount":5000,"currency":"usd","charge":"ch_1","status":"under_review"}}}`,
+		`{"id":"evt_nm_2","object":"event","type":"charge.dispute.funds_withdrawn","created":1735689600,"data":{"object":{"id":"dp_nm_1","amount":5000,"currency":"usd","charge":"ch_1","status":"needs_response"}}}`,
+		`{"id":"evt_nm_3","object":"event","type":"charge.dispute.funds_reinstated","created":1735689600,"data":{"object":{"id":"dp_nm_1","amount":5000,"currency":"usd","charge":"ch_1","status":"won"}}}`,
+		`{"id":"evt_nm_4","object":"event","type":"transfer.updated","created":1735689600,"data":{"object":{"id":"tr_nm_1","amount":5000,"currency":"usd"}}}`,
+		`{"id":"evt_nm_5","object":"event","type":"payout.updated","created":1735689600,"data":{"object":{"id":"po_nm_1","amount":5000,"currency":"usd","status":"in_transit"}}}`,
+		`{"id":"evt_nm_6","object":"event","type":"treasury.outbound_payment.expected_arrival_date_updated","created":1735689600,"data":{"object":{"id":"obp_nm_1","amount":5000,"currency":"usd","status":"processing"}}}`,
+	}
+	for _, body := range nonMonetary {
+		res := normalizeRaw(t, reg, []byte(body))
+		if len(res.LedgerEntries) != 0 {
+			t.Fatalf("non-monetary event %s emitted %d ledger entries, want 0", res.Event.ProviderEventType, len(res.LedgerEntries))
+		}
+	}
+
+	// 5. Expandable JSON object IDs (payment_intent, charge, destination, financial_account) decode cleanly.
+	expandedObj := []byte(`{"id":"evt_exp_1","object":"event","type":"charge.dispute.created","created":1735689600,"data":{"object":{"id":"dp_exp_1","amount":2500,"currency":"usd","charge":{"id":"ch_exp_1"},"payment_intent":{"id":"pi_exp_1"},"status":"needs_response"}}}`)
+	resExp := normalizeRaw(t, reg, expandedObj)
+	if resExp.Event.ExternalObjectID != "pi_exp_1" || resExp.LedgerEntries[0].ExternalObjectID != "pi_exp_1" {
+		t.Fatalf("expanded ID resolution = %q, want pi_exp_1", resExp.Event.ExternalObjectID)
+	}
+
+	// 6. ISK / UGX 2-decimal Stripe wire override emits stripe_wire_minor_units: 2 (not zero_decimal).
+	iskPayload := []byte(`{"id":"evt_isk_1","object":"event","type":"payment_intent.succeeded","created":1735689600,"data":{"object":{"id":"pi_isk_1","amount":10000,"amount_received":10000,"currency":"isk","status":"succeeded"}}}`)
+	resISK := normalizeRaw(t, reg, iskPayload)
+	if !strings.Contains(string(resISK.Event.Data), `"stripe_wire_minor_units":2`) || strings.Contains(string(resISK.Event.Data), `"stripe_wire_zero_decimal"`) {
+		t.Fatalf("ISK wire hints = %s, want stripe_wire_minor_units:2 without zero_decimal", string(resISK.Event.Data))
+	}
+
+	// 7. payment_intent.amount_capturable_updated with explicit amount_capturable=0 preserves 0 instead of falling back to pi.Amount.
+	zeroCap := []byte(`{"id":"evt_cap0_1","object":"event","type":"payment_intent.amount_capturable_updated","created":1735689600,"data":{"object":{"id":"pi_cap0_1","amount":5000,"amount_capturable":0,"currency":"usd","status":"succeeded"}}}`)
+	resCap0 := normalizeRaw(t, reg, zeroCap)
+	if resCap0.LedgerEntries[0].AmountMinor != 0 {
+		t.Fatalf("explicit amount_capturable=0 produced %d, want 0", resCap0.LedgerEntries[0].AmountMinor)
+	}
+
+	// 8. treasury.outbound_payment.canceled emits DirectionCredit + StatusCanceled.
+	obpCanceled := []byte(`{"id":"evt_obp_can_1","object":"event","type":"treasury.outbound_payment.canceled","created":1735689600,"data":{"object":{"id":"obp_can_1","amount":12000,"currency":"usd","financial_account":{"id":"fa_can_1"},"status":"canceled"}}}`)
+	resOBPCan := normalizeRaw(t, reg, obpCanceled)
+	if resOBPCan.Event.EventType != domain.EventTreasuryOutboundPaymentCanceled ||
+		resOBPCan.LedgerEntries[0].Direction != domain.DirectionCredit ||
+		resOBPCan.LedgerEntries[0].Status != domain.StatusCanceled {
+		t.Fatalf("treasury.outbound_payment.canceled = %+v", resOBPCan)
 	}
 }
 
@@ -642,6 +793,18 @@ func TestStripeSignatureVerificationAndRotation(t *testing.T) {
 		t.Fatalf("VerifySignature(expired) = %v, want ErrTimestampExpired", err)
 	}
 
+	// Duplicate Stripe-Signature HTTP headers rejected.
+	validSig := stripe.ComputeSignatureHeader(primary, now, body)
+	if err := stripeAdapter.VerifySignature(t.Context(), adapter.VerifyInput{
+		Headers:       http.Header{stripe.SignatureHeader: []string{validSig, validSig}},
+		RawBody:       body,
+		PrimarySecret: primary,
+		ReplayWindow:  5 * time.Minute,
+		Now:           now,
+	}); !errors.Is(err, adapter.ErrInvalidSignature) {
+		t.Fatalf("VerifySignature(duplicate header) = %v, want ErrInvalidSignature", err)
+	}
+
 	// Forged signature + duplicate t= return ErrInvalidSignature.
 	if err := stripeAdapter.VerifySignature(t.Context(), adapter.VerifyInput{
 		Headers:       http.Header{stripe.SignatureHeader: []string{"t=1735689600,t=1735689600,v1=0000000000000000000000000000000000000000000000000000000000000000"}},
@@ -654,10 +817,11 @@ func TestStripeSignatureVerificationAndRotation(t *testing.T) {
 	}
 }
 
-func TestStripeAdapterMalformedAndUnsafePayloads(t *testing.T) {
+func TestStripeAdapterMalformedAndIngestParity(t *testing.T) {
 	t.Parallel()
 
 	reg := newTestRegistry(t)
+	stripeAdapter := stripe.New()
 	now := time.Now().UTC()
 
 	badPayloads := []struct {
@@ -692,6 +856,22 @@ func TestStripeAdapterMalformedAndUnsafePayloads(t *testing.T) {
 			name: "trailing JSON object",
 			body: `{"id":"evt_bad_7","type":"payment_intent.succeeded"}{"extra":true}`,
 		},
+		{
+			name: "padded object id",
+			body: `{"id":"evt_bad_8","type":"payment_intent.succeeded","created":1735689600,"data":{"object":{"id":" pi_padded ","amount":500,"currency":"usd"}}}`,
+		},
+		{
+			name: "unicode NUL in string field",
+			body: `{"id":"evt_bad_9","type":"payment_intent.canceled","created":1735689600,"data":{"object":{"id":"pi_bad_9","amount":500,"currency":"usd","cancellation_reason":"bad\u0000nul"}}}`,
+		},
+		{
+			name: "unexpected top-level object",
+			body: `{"id":"evt_bad_10","object":"charge","type":"payment_intent.succeeded","created":1735689600,"data":{"object":{"id":"pi_bad_10","amount":500,"currency":"usd"}}}`,
+		},
+		{
+			name: "transfer.reversed missing amount_reversed",
+			body: `{"id":"evt_bad_11","object":"event","type":"transfer.reversed","created":1735689600,"data":{"object":{"id":"tr_bad_11","amount":5000,"currency":"usd"}}}`,
+		},
 	}
 
 	for _, tc := range badPayloads {
@@ -709,6 +889,42 @@ func TestStripeAdapterMalformedAndUnsafePayloads(t *testing.T) {
 				t.Fatalf("%s: NormalizeAndValidate() = %v, want ErrUnparseablePayload", tc.name, err)
 			}
 		})
+	}
+
+	// Mismatched env.ID vs input.ExternalEventID returns ErrUnparseablePayload.
+	_, err := reg.NormalizeAndValidate(t.Context(), adapter.ProviderStripe, adapter.NormalizeInput{
+		TenantID:          uuid.Must(uuid.NewV7()),
+		Environment:       db.EnvSandbox,
+		SourceID:          uuid.Must(uuid.NewV7()),
+		RawEventID:        uuid.Must(uuid.NewV7()),
+		RawEventCreatedAt: now,
+		ExternalEventID:   "evt_expected",
+		RawBody:           []byte(`{"id":"evt_different","object":"event","type":"payment_intent.succeeded","created":1735689600,"data":{"object":{"id":"pi_1","amount":500,"currency":"usd"}}}`),
+	})
+	if !errors.Is(err, adapter.ErrUnparseablePayload) {
+		t.Fatalf("mismatched env.ID = %v, want ErrUnparseablePayload", err)
+	}
+
+	// ClassifyEvent rejects malformed env.Data on charge.dispute.closed.
+	if _, classErr := stripeAdapter.ClassifyEvent(t.Context(), adapter.ClassifyInput{
+		RawBody: []byte(`{"id":"evt_bad_cls","type":"charge.dispute.closed","data":"not-an-object"}`),
+	}); !errors.Is(classErr, adapter.ErrInvalidPayload) {
+		t.Fatalf("ClassifyEvent(malformed data) = %v, want ErrInvalidPayload", classErr)
+	}
+
+	// Parity between ingest.ExtractEventMetadata and stripe.Adapter.ExtractEventID:
+	// numeric id and invalid UTF-8 are rejected by both.
+	for _, badRaw := range [][]byte{
+		[]byte(`{"id":12345,"type":"payment_intent.succeeded"}`),
+		[]byte("{\"id\":\"evt_utf8\",\"type\":\"payment_intent.succeeded\",\"data\":{\"x\":\"\xff\"}}"),
+		[]byte(`{"id":" evt_padded ","type":"payment_intent.succeeded"}`),
+	} {
+		if _, sErr := stripeAdapter.ExtractEventID(t.Context(), adapter.ExtractInput{RawBody: badRaw}); !errors.Is(sErr, adapter.ErrInvalidPayload) {
+			t.Fatalf("stripe.ExtractEventID(%q) = %v, want ErrInvalidPayload", string(badRaw), sErr)
+		}
+		if _, iErr := ingest.ExtractEventMetadata(ingest.ProviderStripe, nil, badRaw, nil); !errors.Is(iErr, ingest.ErrInvalidPayload) {
+			t.Fatalf("ingest.ExtractEventMetadata(%q) = %v, want ErrInvalidPayload", string(badRaw), iErr)
+		}
 	}
 
 	// ValidateSource rejects unknown Stripe config fields and non-object JSON.
