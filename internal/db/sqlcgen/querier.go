@@ -22,6 +22,7 @@ type Querier interface {
 	GetCanonicalEventByID(ctx context.Context, id uuid.UUID) (CanonicalEvent, error)
 	GetDeadLetterEventByID(ctx context.Context, id uuid.UUID) (DeadLetterEvent, error)
 	GetDeliveryAttemptByID(ctx context.Context, arg GetDeliveryAttemptByIDParams) (DeliveryAttempt, error)
+	GetDeliveryAttemptByKey(ctx context.Context, arg GetDeliveryAttemptByKeyParams) (DeliveryAttempt, error)
 	GetRawEventByID(ctx context.Context, id uuid.UUID) (RawEvent, error)
 	GetRawEventByKey(ctx context.Context, arg GetRawEventByKeyParams) (RawEvent, error)
 	GetRawEventDedup(ctx context.Context, arg GetRawEventDedupParams) (RawEventDedup, error)
@@ -47,6 +48,11 @@ type Querier interface {
 	RotateSourceSecrets(ctx context.Context, arg RotateSourceSecretsParams) (RotateSourceSecretsRow, error)
 	UpdateRoute(ctx context.Context, arg UpdateRouteParams) (Route, error)
 	UpdateTransactionProjection(ctx context.Context, arg UpdateTransactionProjectionParams) (UpdateTransactionProjectionRow, error)
+	// Atomically records or re-escalates a dead_letter_events row inside Worker.Work Tx 2.
+	// Accumulates attempt_count across retries/replays, preserves operator-ignored rows unless
+	// is_replay is true, prevents duplicate increment on identical last_attempt_id, and guards
+	// last_attempt_* metadata against out-of-order older timestamps.
+	// Returns pgx.ErrNoRows when an existing ignored row or duplicate attempt is skipped cleanly.
 	UpsertDeadLetterEvent(ctx context.Context, arg UpsertDeadLetterEventParams) (DeadLetterEvent, error)
 }
 

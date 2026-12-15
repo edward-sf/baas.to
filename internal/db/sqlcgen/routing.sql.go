@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,27 +71,27 @@ RETURNING
 `
 
 type CreateRouteParams struct {
-	ID                                uuid.UUID `json:"id"`
-	TenantID                          uuid.UUID `json:"tenant_id"`
-	Environment                       string    `json:"environment"`
-	Name                              string    `json:"name"`
-	TargetUrl                         string    `json:"target_url"`
-	Status                            string    `json:"status"`
-	PayloadFormat                     string    `json:"payload_format"`
-	Filter                            []byte    `json:"filter"`
-	Headers                           []byte    `json:"headers"`
-	SigningSecretCiphertext           []byte    `json:"signing_secret_ciphertext"`
-	KeyVersion                        int32     `json:"key_version"`
-	MaxAttempts                       int32     `json:"max_attempts"`
-	TimeoutMs                         int32     `json:"timeout_ms"`
-	BackoffInitialMs                  int32     `json:"backoff_initial_ms"`
-	BackoffMaxMs                      int32     `json:"backoff_max_ms"`
-	RateLimitPerSec                   int32     `json:"rate_limit_per_sec"`
-	RateLimitBurst                    int32     `json:"rate_limit_burst"`
-	CircuitBreakerEnabled             bool      `json:"circuit_breaker_enabled"`
-	CircuitBreakerFailureThreshold    int32     `json:"circuit_breaker_failure_threshold"`
-	CircuitBreakerOpenSeconds         int32     `json:"circuit_breaker_open_seconds"`
-	CircuitBreakerHalfOpenMaxRequests int32     `json:"circuit_breaker_half_open_max_requests"`
+	ID                                uuid.UUID       `json:"id"`
+	TenantID                          uuid.UUID       `json:"tenant_id"`
+	Environment                       string          `json:"environment"`
+	Name                              string          `json:"name"`
+	TargetUrl                         string          `json:"target_url"`
+	Status                            string          `json:"status"`
+	PayloadFormat                     string          `json:"payload_format"`
+	Filter                            json.RawMessage `json:"filter"`
+	Headers                           json.RawMessage `json:"headers"`
+	SigningSecretCiphertext           []byte          `json:"signing_secret_ciphertext"`
+	KeyVersion                        int32           `json:"key_version"`
+	MaxAttempts                       int32           `json:"max_attempts"`
+	TimeoutMs                         int32           `json:"timeout_ms"`
+	BackoffInitialMs                  int32           `json:"backoff_initial_ms"`
+	BackoffMaxMs                      int32           `json:"backoff_max_ms"`
+	RateLimitPerSec                   int32           `json:"rate_limit_per_sec"`
+	RateLimitBurst                    int32           `json:"rate_limit_burst"`
+	CircuitBreakerEnabled             bool            `json:"circuit_breaker_enabled"`
+	CircuitBreakerFailureThreshold    int32           `json:"circuit_breaker_failure_threshold"`
+	CircuitBreakerOpenSeconds         int32           `json:"circuit_breaker_open_seconds"`
+	CircuitBreakerHalfOpenMaxRequests int32           `json:"circuit_breaker_half_open_max_requests"`
 }
 
 func (q *Queries) CreateRoute(ctx context.Context, arg CreateRouteParams) (Route, error) {
@@ -245,6 +246,68 @@ type GetDeliveryAttemptByIDParams struct {
 
 func (q *Queries) GetDeliveryAttemptByID(ctx context.Context, arg GetDeliveryAttemptByIDParams) (DeliveryAttempt, error) {
 	row := q.db.QueryRow(ctx, getDeliveryAttemptByID, arg.TenantID, arg.Environment, arg.ID)
+	var i DeliveryAttempt
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.TenantID,
+		&i.Environment,
+		&i.RouteID,
+		&i.CanonicalEventID,
+		&i.DeliveryID,
+		&i.IdempotencyKey,
+		&i.AttemptNumber,
+		&i.Status,
+		&i.HttpStatus,
+		&i.LatencyMs,
+		&i.ErrorCode,
+		&i.ErrorMessage,
+		&i.ResponseSnippet,
+		&i.IsReplay,
+	)
+	return i, err
+}
+
+const getDeliveryAttemptByKey = `-- name: GetDeliveryAttemptByKey :one
+SELECT
+  id,
+  created_at,
+  tenant_id,
+  environment,
+  route_id,
+  canonical_event_id,
+  delivery_id,
+  idempotency_key,
+  attempt_number,
+  status,
+  http_status,
+  latency_ms,
+  error_code,
+  error_message,
+  response_snippet,
+  is_replay
+FROM public.delivery_attempts
+WHERE tenant_id = $1
+  AND environment = $2
+  AND created_at = $3
+  AND id = $4
+LIMIT 1
+`
+
+type GetDeliveryAttemptByKeyParams struct {
+	TenantID    uuid.UUID `json:"tenant_id"`
+	Environment string    `json:"environment"`
+	CreatedAt   time.Time `json:"created_at"`
+	ID          uuid.UUID `json:"id"`
+}
+
+func (q *Queries) GetDeliveryAttemptByKey(ctx context.Context, arg GetDeliveryAttemptByKeyParams) (DeliveryAttempt, error) {
+	row := q.db.QueryRow(ctx, getDeliveryAttemptByKey,
+		arg.TenantID,
+		arg.Environment,
+		arg.CreatedAt,
+		arg.ID,
+	)
 	var i DeliveryAttempt
 	err := row.Scan(
 		&i.ID,
@@ -613,23 +676,23 @@ RETURNING
 `
 
 type UpdateRouteParams struct {
-	ID                                uuid.UUID `json:"id"`
-	Name                              string    `json:"name"`
-	TargetUrl                         string    `json:"target_url"`
-	Status                            string    `json:"status"`
-	PayloadFormat                     string    `json:"payload_format"`
-	Filter                            []byte    `json:"filter"`
-	Headers                           []byte    `json:"headers"`
-	MaxAttempts                       int32     `json:"max_attempts"`
-	TimeoutMs                         int32     `json:"timeout_ms"`
-	BackoffInitialMs                  int32     `json:"backoff_initial_ms"`
-	BackoffMaxMs                      int32     `json:"backoff_max_ms"`
-	RateLimitPerSec                   int32     `json:"rate_limit_per_sec"`
-	RateLimitBurst                    int32     `json:"rate_limit_burst"`
-	CircuitBreakerEnabled             bool      `json:"circuit_breaker_enabled"`
-	CircuitBreakerFailureThreshold    int32     `json:"circuit_breaker_failure_threshold"`
-	CircuitBreakerOpenSeconds         int32     `json:"circuit_breaker_open_seconds"`
-	CircuitBreakerHalfOpenMaxRequests int32     `json:"circuit_breaker_half_open_max_requests"`
+	ID                                uuid.UUID       `json:"id"`
+	Name                              string          `json:"name"`
+	TargetUrl                         string          `json:"target_url"`
+	Status                            string          `json:"status"`
+	PayloadFormat                     string          `json:"payload_format"`
+	Filter                            json.RawMessage `json:"filter"`
+	Headers                           json.RawMessage `json:"headers"`
+	MaxAttempts                       int32           `json:"max_attempts"`
+	TimeoutMs                         int32           `json:"timeout_ms"`
+	BackoffInitialMs                  int32           `json:"backoff_initial_ms"`
+	BackoffMaxMs                      int32           `json:"backoff_max_ms"`
+	RateLimitPerSec                   int32           `json:"rate_limit_per_sec"`
+	RateLimitBurst                    int32           `json:"rate_limit_burst"`
+	CircuitBreakerEnabled             bool            `json:"circuit_breaker_enabled"`
+	CircuitBreakerFailureThreshold    int32           `json:"circuit_breaker_failure_threshold"`
+	CircuitBreakerOpenSeconds         int32           `json:"circuit_breaker_open_seconds"`
+	CircuitBreakerHalfOpenMaxRequests int32           `json:"circuit_breaker_half_open_max_requests"`
 }
 
 func (q *Queries) UpdateRoute(ctx context.Context, arg UpdateRouteParams) (Route, error) {
@@ -704,15 +767,57 @@ VALUES (
 )
 ON CONFLICT (tenant_id, environment, route_id, canonical_event_id) DO UPDATE
 SET
-  last_attempt_id = EXCLUDED.last_attempt_id,
-  last_attempt_created_at = EXCLUDED.last_attempt_created_at,
-  reason = EXCLUDED.reason,
+  last_attempt_id = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NOT NULL
+      AND (
+        public.dead_letter_events.last_attempt_created_at IS NULL
+        OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+      )
+    THEN EXCLUDED.last_attempt_id
+    ELSE public.dead_letter_events.last_attempt_id
+  END,
+  last_attempt_created_at = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NOT NULL
+      AND (
+        public.dead_letter_events.last_attempt_created_at IS NULL
+        OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+      )
+    THEN EXCLUDED.last_attempt_created_at
+    ELSE public.dead_letter_events.last_attempt_created_at
+  END,
+  reason = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NULL
+      OR public.dead_letter_events.last_attempt_created_at IS NULL
+      OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+    THEN EXCLUDED.reason
+    ELSE public.dead_letter_events.reason
+  END,
   status = 'open',
-  attempt_count = EXCLUDED.attempt_count,
-  last_http_status = EXCLUDED.last_http_status,
-  last_error = EXCLUDED.last_error,
+  attempt_count = public.dead_letter_events.attempt_count + EXCLUDED.attempt_count,
+  last_http_status = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NULL
+      OR public.dead_letter_events.last_attempt_created_at IS NULL
+      OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+    THEN EXCLUDED.last_http_status
+    ELSE public.dead_letter_events.last_http_status
+  END,
+  last_error = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NULL
+      OR public.dead_letter_events.last_attempt_created_at IS NULL
+      OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+    THEN EXCLUDED.last_error
+    ELSE public.dead_letter_events.last_error
+  END,
   resolved_at = NULL,
   updated_at = now()
+WHERE (
+  public.dead_letter_events.status <> 'ignored'
+  OR $12::boolean
+)
+AND (
+  public.dead_letter_events.last_attempt_id IS DISTINCT FROM EXCLUDED.last_attempt_id
+  OR EXCLUDED.last_attempt_id IS NULL
+)
 RETURNING
   id,
   tenant_id,
@@ -745,8 +850,14 @@ type UpsertDeadLetterEventParams struct {
 	AttemptCount         int32      `json:"attempt_count"`
 	LastHttpStatus       *int32     `json:"last_http_status"`
 	LastError            string     `json:"last_error"`
+	IsReplay             bool       `json:"is_replay"`
 }
 
+// Atomically records or re-escalates a dead_letter_events row inside Worker.Work Tx 2.
+// Accumulates attempt_count across retries/replays, preserves operator-ignored rows unless
+// is_replay is true, prevents duplicate increment on identical last_attempt_id, and guards
+// last_attempt_* metadata against out-of-order older timestamps.
+// Returns pgx.ErrNoRows when an existing ignored row or duplicate attempt is skipped cleanly.
 func (q *Queries) UpsertDeadLetterEvent(ctx context.Context, arg UpsertDeadLetterEventParams) (DeadLetterEvent, error) {
 	row := q.db.QueryRow(ctx, upsertDeadLetterEvent,
 		arg.ID,
@@ -760,6 +871,7 @@ func (q *Queries) UpsertDeadLetterEvent(ctx context.Context, arg UpsertDeadLette
 		arg.AttemptCount,
 		arg.LastHttpStatus,
 		arg.LastError,
+		arg.IsReplay,
 	)
 	var i DeadLetterEvent
 	err := row.Scan(

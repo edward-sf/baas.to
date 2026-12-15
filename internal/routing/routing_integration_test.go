@@ -448,8 +448,151 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 			AttemptCount:         3,
 			LastHttpStatus:       &http500,
 			LastError:            "route circuit breaker open",
+			IsReplay:             false,
 		}); dErr != nil {
 			return dErr
+		}
+
+		// Verify partition-pruned GetDeliveryAttemptByKey lookup works cleanly.
+		gotByKey, kErr := q.GetDeliveryAttemptByKey(txCtx, sqlcgen.GetDeliveryAttemptByKeyParams{
+			TenantID:    tenantA,
+			Environment: string(db.EnvLive),
+			CreatedAt:   attempt3Created,
+			ID:          attempt3ID,
+		})
+		if kErr != nil || gotByKey.ID != attempt3ID {
+			t.Fatalf("GetDeliveryAttemptByKey() = (%+v, %v)", gotByKey, kErr)
+		}
+
+		// Duplicate UpsertDeadLetterEvent with same last_attempt_id is skipped cleanly (pgx.ErrNoRows) without incrementing attempt_count.
+		if _, dupErr := q.UpsertDeadLetterEvent(txCtx, sqlcgen.UpsertDeadLetterEventParams{
+			ID:                   mustID(t),
+			TenantID:             tenantA,
+			Environment:          string(db.EnvLive),
+			RouteID:              route1.ID,
+			CanonicalEventID:     evID,
+			LastAttemptID:        &attempt3ID,
+			LastAttemptCreatedAt: &attempt3Created,
+			Reason:               "circuit_open",
+			AttemptCount:         1,
+			LastHttpStatus:       &http500,
+			LastError:            "duplicate attempt",
+			IsReplay:             false,
+		}); !errors.Is(dupErr, pgx.ErrNoRows) {
+			t.Fatalf("duplicate attempt UpsertDeadLetterEvent err = %v, want pgx.ErrNoRows", dupErr)
+		}
+
+		// Mark DLQ ignored; non-replay stale escalation must NOT resurrect ignored row, whereas explicit replay (IsReplay=true) reopens and accumulates attempt_count!
+		if _, ignErr := tx.Exec(txCtx, "UPDATE public.dead_letter_events SET status = 'ignored', resolved_at = now() WHERE id = $1", dlqID); ignErr != nil {
+			return ignErr
+		}
+		attempt4ID := mustID(t)
+		attempt4Created := baseTime.Add(8 * time.Second)
+		if _, a4Err := q.InsertDeliveryAttempt(txCtx, sqlcgen.InsertDeliveryAttemptParams{
+			ID:               attempt4ID,
+			CreatedAt:        attempt4Created,
+			TenantID:         tenantA,
+			Environment:      string(db.EnvLive),
+			RouteID:          route1.ID,
+			CanonicalEventID: evID,
+			DeliveryID:       mustID(t),
+			IdempotencyKey:   "baas_idem_" + evID.String(),
+			AttemptNumber:    4,
+			Status:           "failed",
+			HttpStatus:       &http500,
+			LatencyMs:        55,
+			ErrorCode:        "http_5xx",
+			ErrorMessage:     "replay attempt failed",
+			IsReplay:         true,
+		}); a4Err != nil {
+			return a4Err
+		}
+		if _, skipIgnErr := q.UpsertDeadLetterEvent(txCtx, sqlcgen.UpsertDeadLetterEventParams{
+			ID:                   mustID(t),
+			TenantID:             tenantA,
+			Environment:          string(db.EnvLive),
+			RouteID:              route1.ID,
+			CanonicalEventID:     evID,
+			LastAttemptID:        &attempt4ID,
+			LastAttemptCreatedAt: &attempt4Created,
+			Reason:               "max_attempts_exhausted",
+			AttemptCount:         1,
+			LastHttpStatus:       &http500,
+			LastError:            "non-replay must not resurrect ignored",
+			IsReplay:             false,
+		}); !errors.Is(skipIgnErr, pgx.ErrNoRows) {
+			t.Fatalf("non-replay UpsertDeadLetterEvent on ignored row err = %v, want pgx.ErrNoRows", skipIgnErr)
+		}
+		reopened, reErr := q.UpsertDeadLetterEvent(txCtx, sqlcgen.UpsertDeadLetterEventParams{
+			ID:                   mustID(t),
+			TenantID:             tenantA,
+			Environment:          string(db.EnvLive),
+			RouteID:              route1.ID,
+			CanonicalEventID:     evID,
+			LastAttemptID:        &attempt4ID,
+			LastAttemptCreatedAt: &attempt4Created,
+			Reason:               "circuit_open",
+			AttemptCount:         1,
+			LastHttpStatus:       &http500,
+			LastError:            "replay failed and reopened",
+			IsReplay:             true,
+		})
+		if reErr != nil || reopened.Status != "open" || reopened.AttemptCount != 4 || reopened.ResolvedAt != nil {
+			t.Fatalf("replay UpsertDeadLetterEvent = (%+v, %v), want status=open attempt_count=4 resolved_at=nil", reopened, reErr)
+		}
+
+		// Seed a second canonical event + DLQ item so GET /v1/dlq exercises multi-page cursor pagination + canonical_event_id filtering.
+		raw2ID := mustID(t)
+		ev2ID := mustID(t)
+		body2 := []byte(`{"id":"evt_syn_r_2"}`)
+		sum2 := sha256.Sum256(body2)
+		if _, r2Err := q.InsertRawEvent(txCtx, sqlcgen.InsertRawEventParams{
+			ID:                raw2ID,
+			CreatedAt:         baseTime.Add(20 * time.Second),
+			TenantID:          tenantA,
+			Environment:       string(db.EnvLive),
+			SourceID:          sourceID,
+			ExternalEventID:   "evt_syn_r_2",
+			Provider:          "stripe",
+			ProviderEventType: "payment_intent.succeeded",
+			Headers:           []byte(`{}`),
+			Payload:           body2,
+			PayloadSha256:     sum2[:],
+			ContentType:       "application/json",
+			RequestID:         "req_syn_r_2",
+		}); r2Err != nil {
+			return r2Err
+		}
+		if _, c2Err := q.InsertCanonicalEvent(txCtx, sqlcgen.InsertCanonicalEventParams{
+			ID:                ev2ID,
+			TenantID:          tenantA,
+			Environment:       string(db.EnvLive),
+			SourceID:          sourceID,
+			RawEventID:        raw2ID,
+			RawEventCreatedAt: baseTime.Add(20 * time.Second),
+			Provider:          "stripe",
+			ProviderEventType: "payment_intent.succeeded",
+			ExternalEventID:   "evt_syn_r_2",
+			EventType:         "payment.succeeded",
+			ExternalObjectID:  "pi_syn_r_2",
+			OccurredAt:        baseTime.Add(20 * time.Second),
+			Data:              []byte(`{"amount_minor":2500}`),
+			Metadata:          []byte(`{}`),
+		}); c2Err != nil {
+			return c2Err
+		}
+		if _, d2Err := q.UpsertDeadLetterEvent(txCtx, sqlcgen.UpsertDeadLetterEventParams{
+			ID:               mustID(t),
+			TenantID:         tenantA,
+			Environment:      string(db.EnvLive),
+			RouteID:          route1.ID,
+			CanonicalEventID: ev2ID,
+			Reason:           "non_retryable_4xx",
+			AttemptCount:     1,
+			LastError:        "downstream 400",
+			IsReplay:         false,
+		}); d2Err != nil {
+			return d2Err
 		}
 		return nil
 	}); seedErr != nil {
@@ -461,7 +604,20 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 		t.Fatalf("DELETE route1 with delivery history status = %d, want 409 (body=%s)", delInUse.Code, delInUse.Body.String())
 	}
 
-	// 4. Cursor pagination across all 3 delivery_attempts (limit=2 -> 2 pages across equal-timestamp tie).
+	// PATCH disabling rate limit (rate_limit_per_sec: 0) resets rate_limit_burst to 0 cleanly.
+	disableRL := callAPI(http.MethodPatch, "/v1/routes/"+route1.ID.String(), keyALiveAdmin, `{"rate_limit_per_sec": 0}`)
+	if disableRL.Code != http.StatusOK {
+		t.Fatalf("PATCH disable rate limit status = %d, body = %s", disableRL.Code, disableRL.Body.String())
+	}
+	var updatedR1 routing.RouteRecord
+	if uErr := json.Unmarshal(disableRL.Body.Bytes(), &updatedR1); uErr != nil {
+		t.Fatalf("unmarshal updatedR1: %v", uErr)
+	}
+	if updatedR1.RateLimitPerSec != 0 || updatedR1.RateLimitBurst != 0 {
+		t.Fatalf("expected rate_limit=(0,0) after disabling, got (%d,%d)", updatedR1.RateLimitPerSec, updatedR1.RateLimitBurst)
+	}
+
+	// 4. Cursor pagination across all 4 delivery_attempts (limit=2 -> 2 pages across equal-timestamp tie).
 	seenDelIDs := make(map[uuid.UUID]struct{})
 	dCur := ""
 	dPages := 0
@@ -490,15 +646,44 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 		}
 		dCur = page.NextCursor
 	}
-	if len(seenDelIDs) != 3 || dPages != 2 {
-		t.Fatalf("deliveries cursor pagination got %d items across %d pages, want 3 across 2", len(seenDelIDs), dPages)
+	if len(seenDelIDs) != 4 || dPages != 2 {
+		t.Fatalf("deliveries cursor pagination got %d items across %d pages, want 4 across 2", len(seenDelIDs), dPages)
 	}
 
-	// Filtered GET /v1/deliveries + GET /v1/deliveries/{id} + GET /v1/dlq + GET /v1/dlq/{id}.
+	// Filtered GET /v1/deliveries + GET /v1/deliveries/{id} + multi-page GET /v1/dlq + canonical_event_id filter + GET /v1/dlq/{id}.
 	if rec := callAPI(http.MethodGet, "/v1/deliveries/"+attempt2ID.String(), keyALiveRead, ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/deliveries/{id} status = %d", rec.Code)
 	}
-	dlqListRec := callAPI(http.MethodGet, "/v1/dlq?route_id="+route1.ID.String()+"&status=open&reason=circuit_open", keyALiveRead, "")
+	seenDLQIDs := make(map[uuid.UUID]struct{})
+	dlqCur := ""
+	dlqPages := 0
+	for {
+		path := "/v1/dlq?route_id=" + route1.ID.String() + "&limit=1"
+		if dlqCur != "" {
+			path += "&cursor=" + dlqCur
+		}
+		rec := callAPI(http.MethodGet, path, keyALiveRead, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, body = %s", path, rec.Code, rec.Body.String())
+		}
+		var page routing.DeadLetterEventPage
+		if uErr := json.Unmarshal(rec.Body.Bytes(), &page); uErr != nil {
+			t.Fatalf("unmarshal DeadLetterEventPage: %v", uErr)
+		}
+		dlqPages++
+		for _, item := range page.Data {
+			seenDLQIDs[item.ID] = struct{}{}
+		}
+		if !page.HasMore {
+			break
+		}
+		dlqCur = page.NextCursor
+	}
+	if len(seenDLQIDs) != 2 || dlqPages != 2 {
+		t.Fatalf("DLQ cursor pagination got %d items across %d pages, want 2 across 2", len(seenDLQIDs), dlqPages)
+	}
+
+	dlqListRec := callAPI(http.MethodGet, "/v1/dlq?canonical_event_id="+evID.String()+"&status=open&reason=circuit_open", keyALiveRead, "")
 	if dlqListRec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/dlq status = %d, body = %s", dlqListRec.Code, dlqListRec.Body.String())
 	}
@@ -506,7 +691,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 	if uErr := json.Unmarshal(dlqListRec.Body.Bytes(), &dlqPage); uErr != nil {
 		t.Fatalf("unmarshal DeadLetterEventPage: %v", uErr)
 	}
-	if len(dlqPage.Data) != 1 || dlqPage.Data[0].ID != dlqID {
+	if len(dlqPage.Data) != 1 || dlqPage.Data[0].ID != dlqID || dlqPage.Data[0].AttemptCount != 4 {
 		t.Fatalf("unexpected DLQ list result: %+v", dlqPage.Data)
 	}
 	if rec := callAPI(http.MethodGet, "/v1/dlq/"+dlqID.String(), keyALiveRead, ""); rec.Code != http.StatusOK {
@@ -533,7 +718,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 	_, ownerDelDLQ := migratorPool.Exec(ctx, "DELETE FROM public.dead_letter_events WHERE tenant_id = $1", tenantA)
 	assertPGCode(t, ownerDelDLQ, "55000", "DELETE dead_letter_events as baas_migrator")
 
-	// 6. Fail-closed unset RLS context + cross-tenant / cross-environment API isolation.
+	// 6. Fail-closed unset RLS context, WITH CHECK INSERT rejection, and cross-tenant / cross-environment API isolation.
 	var unsetRoutes, unsetDeliveries, unsetDLQ int
 	if qErr := appPool.QueryRow(ctx, "SELECT count(*) FROM public.routes").Scan(&unsetRoutes); qErr != nil {
 		t.Fatalf("unset RLS SELECT routes: %v", qErr)
@@ -547,6 +732,33 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 	if unsetRoutes != 0 || unsetDeliveries != 0 || unsetDLQ != 0 {
 		t.Fatalf("unset RLS leaked rows: routes=%d deliveries=%d dlq=%d", unsetRoutes, unsetDeliveries, unsetDLQ)
 	}
+
+	// RLS WITH CHECK rejection: tenantA context cannot INSERT a route with tenant_id = tenantB!
+	rlsWithCheckErr := db.WithTenantTx(ctx, appPool, tenantALive, func(txCtx context.Context, tx pgx.Tx) error {
+		_, insErr := sqlcgen.New(tx).CreateRoute(txCtx, sqlcgen.CreateRouteParams{
+			ID:                                mustID(t),
+			TenantID:                          tenantB,
+			Environment:                       string(db.EnvLive),
+			Name:                              "Cross Tenant Attack",
+			TargetUrl:                         "https://hooks.example.com/attack",
+			Status:                            "active",
+			PayloadFormat:                     "canonical",
+			Filter:                            json.RawMessage(`{}`),
+			Headers:                           json.RawMessage(`{}`),
+			SigningSecretCiphertext:           []byte("synthetic_ct"),
+			KeyVersion:                        1,
+			MaxAttempts:                       8,
+			TimeoutMs:                         10000,
+			BackoffInitialMs:                  1000,
+			BackoffMaxMs:                      60000,
+			CircuitBreakerEnabled:             true,
+			CircuitBreakerFailureThreshold:    5,
+			CircuitBreakerOpenSeconds:         60,
+			CircuitBreakerHalfOpenMaxRequests: 1,
+		})
+		return insErr
+	})
+	assertPGCode(t, rlsWithCheckErr, "42501", "RLS WITH CHECK cross-tenant route insert")
 
 	for _, isolatedKey := range []string{keyASandboxAdmin, keyBLiveAdmin} {
 		if rec := callAPI(http.MethodGet, "/v1/routes/"+route1.ID.String(), isolatedKey, ""); rec.Code != http.StatusNotFound {
@@ -585,7 +797,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 	})
 	assertPGCode(t, crossFKErr, "23503", "cross-tenant delivery_attempts FK")
 
-	// 7. PgBouncer SimpleProtocol=true compatibility check.
+	// 7. PgBouncer SimpleProtocol=true full read + write (POST/PATCH/DELETE with JSONB + uppercase HTTPS + cursor GET) check!
 	simplePool, err := db.NewPool(ctx, db.PoolConfig{
 		DatabaseURL:    config.Secret(os.Getenv("BAAS_TEST_APP_DATABASE_URL")),
 		SimpleProtocol: true,
@@ -606,12 +818,46 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 		t.Fatalf("NewPostgresStore(simple) error = %v", err)
 	}
 	simpleSrv := api.New(api.Options{Authenticator: simpleAuth, Routing: simpleStore})
-	for _, path := range []string{"/v1/routes", "/v1/deliveries", "/v1/dlq"} {
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-		req.Header.Set("Authorization", "Bearer "+keyALiveRead)
+	callSimple := func(method, path, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
 		simpleSrv.Router.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
+		return rec
+	}
+
+	// POST /v1/routes under SimpleProtocol=true (verifies JSONB json.RawMessage encoding + HTTPS:// lowercase normalization).
+	spCreate := callSimple(http.MethodPost, "/v1/routes", keyALiveAdmin, `{
+		"name": "PgBouncer Route",
+		"target_url": "HTTPS://hooks.example.com/pgbouncer",
+		"filter": {"providers": ["stripe"], "event_types": ["payment.*"], "min_amount_minor": 500},
+		"headers": {"X-Pool": "pgbouncer"}
+	}`)
+	if spCreate.Code != http.StatusCreated {
+		t.Fatalf("SimpleProtocol POST /v1/routes status = %d, body = %s", spCreate.Code, spCreate.Body.String())
+	}
+	var spRoute routing.CreatedRouteRecord
+	if uErr := json.Unmarshal(spCreate.Body.Bytes(), &spRoute); uErr != nil {
+		t.Fatalf("unmarshal SimpleProtocol route: %v", uErr)
+	}
+	if spRoute.TargetURL != "https://hooks.example.com/pgbouncer" {
+		t.Fatalf("expected lowercase https:// target_url, got %q", spRoute.TargetURL)
+	}
+	if spPatch := callSimple(http.MethodPatch, "/v1/routes/"+spRoute.ID.String(), keyALiveAdmin, `{"status":"paused","filter":{"currencies":["EUR"]},"headers":{"X-Pool":"pgbouncer-v2"}}`); spPatch.Code != http.StatusOK {
+		t.Fatalf("SimpleProtocol PATCH /v1/routes/{id} status = %d, body = %s", spPatch.Code, spPatch.Body.String())
+	}
+	if spDel := callSimple(http.MethodDelete, "/v1/routes/"+spRoute.ID.String(), keyALiveAdmin, ""); spDel.Code != http.StatusNoContent {
+		t.Fatalf("SimpleProtocol DELETE /v1/routes/{id} status = %d, want 204", spDel.Code)
+	}
+	for _, path := range []string{
+		"/v1/routes?status=paused&limit=1",
+		"/v1/deliveries?route_id=" + route1.ID.String() + "&status=failed&limit=1",
+		"/v1/dlq?route_id=" + route1.ID.String() + "&status=open&limit=1",
+	} {
+		if rec := callSimple(http.MethodGet, path, keyALiveRead, ""); rec.Code != http.StatusOK {
 			t.Fatalf("SimpleProtocol GET %s status = %d, body = %s", path, rec.Code, rec.Body.String())
 		}
 	}

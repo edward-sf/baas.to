@@ -332,9 +332,12 @@ func TestRoutingDeliveriesAndDLQEndpointsAuthScopesAndCRUD(t *testing.T) {
 		t.Fatalf("DELETE missing route status = %d, want 404", rec.Code)
 	}
 
-	// 4. Delivery attempts & DLQ read endpoints.
+	// 4. Delivery attempts & DLQ read endpoints + date range validation + non-GET scope enforcement.
 	if rec := doReq(http.MethodGet, "/v1/deliveries?route_id="+inUseRouteID.String()+"&status=succeeded", readToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/deliveries status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/v1/deliveries?from=2025-07-01T00:00:00Z&to=2025-06-01T00:00:00Z", readToken, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("GET /v1/deliveries from>to status = %d, want 400", rec.Code)
 	}
 	if rec := doReq(http.MethodGet, "/v1/deliveries/"+attemptID.String(), readToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/deliveries/{id} status = %d", rec.Code)
@@ -342,8 +345,41 @@ func TestRoutingDeliveriesAndDLQEndpointsAuthScopesAndCRUD(t *testing.T) {
 	if rec := doReq(http.MethodGet, "/v1/dlq?route_id="+inUseRouteID.String()+"&status=open&reason=max_attempts_exhausted", readToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/dlq status = %d, body = %s", rec.Code, rec.Body.String())
 	}
+	if rec := doReq(http.MethodGet, "/v1/dlq?from=2025-07-01T00:00:00Z&to=2025-06-01T00:00:00Z", readToken, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("GET /v1/dlq from>to status = %d, want 400", rec.Code)
+	}
 	if rec := doReq(http.MethodGet, "/v1/dlq/"+dlqID.String(), readToken, ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/dlq/{id} status = %d", rec.Code)
+	}
+	// Non-GET on /v1/dlq requires replay (or admin) scope; read-only key must get 403 before 405!
+	if rec := doReq(http.MethodPost, "/v1/dlq", readToken, `{}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("read key POST /v1/dlq status = %d, want 403", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/v1/deliveries", readToken, `{}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("read key POST /v1/deliveries status = %d, want 403", rec.Code)
+	}
+
+	// 4b. Zero-float filter enforcement (100.5 -> 422) and exact >2^53 int64 preservation + caller-supplied signing_secret.
+	if rec := doReq(http.MethodPost, "/v1/routes", adminToken, `{"name":"FloatBad","target_url":"https://hooks.example.com/f","filter":{"min_amount_minor":100.5}}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("float min_amount_minor status = %d, want 422 (body=%s)", rec.Code, rec.Body.String())
+	}
+	callerSecret := "baas_sig_custom_caller_supplied_secret_123456"
+	bigIntRec := doReq(http.MethodPost, "/v1/routes", adminToken, `{"name":"BigInt","target_url":"https://hooks.example.com/big","signing_secret":"`+callerSecret+`","filter":{"min_amount_minor":9007199254740993}}`)
+	if bigIntRec.Code != http.StatusCreated {
+		t.Fatalf("POST >2^53 int64 filter status = %d, body = %s", bigIntRec.Code, bigIntRec.Body.String())
+	}
+	var bigCreated routing.CreatedRouteRecord
+	if uErr := json.Unmarshal(bigIntRec.Body.Bytes(), &bigCreated); uErr != nil {
+		t.Fatalf("unmarshal bigCreated: %v", uErr)
+	}
+	if bigCreated.Filter.MinAmountMinor == nil || *bigCreated.Filter.MinAmountMinor != 9007199254740993 {
+		t.Fatalf("lost >2^53 int64 precision on filter.min_amount_minor: %+v", bigCreated.Filter.MinAmountMinor)
+	}
+
+	// 4c. Oversized >64 KiB body on POST /v1/routes returns 413 Payload Too Large.
+	oversized := `{"name":"Big","target_url":"https://hooks.example.com/big","headers":{"X-Pad":"` + strings.Repeat("a", 70*1024) + `"}}`
+	if rec := doReq(http.MethodPost, "/v1/routes", adminToken, oversized); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized POST /v1/routes status = %d, want 413", rec.Code)
 	}
 
 	// 5. Missing keyring fails closed with 503 on POST /v1/routes.
@@ -352,11 +388,15 @@ func TestRoutingDeliveriesAndDLQEndpointsAuthScopesAndCRUD(t *testing.T) {
 		t.Fatalf("POST /v1/routes without encryption keyring status = %d, want 503", rec.Code)
 	}
 
-	// 6. Verify tokens and signing secrets never leak into logs.
+	// 6. Verify tokens, signing secrets, and CreateRouteRequestBody redaction never leak secrets.
+	reqBody := CreateRouteRequestBody{Name: "Redact", TargetURL: "https://hooks.example.com/r", SigningSecret: callerSecret}
+	logger.Info("redaction check", "req", reqBody)
 	logs := logBuf.String()
-	for _, secret := range []string{readToken, adminToken, ingestToken, created.SigningSecret} {
-		if strings.Contains(logs, secret) {
-			t.Fatalf("secret %q leaked into structured logs: %s", secret, logs)
+	for _, out := range []string{logs, reqBody.String(), reqBody.GoString()} {
+		for _, secret := range []string{readToken, adminToken, ingestToken, created.SigningSecret, callerSecret} {
+			if strings.Contains(out, secret) {
+				t.Fatalf("secret %q leaked into output: %s", secret, out)
+			}
 		}
 	}
 }

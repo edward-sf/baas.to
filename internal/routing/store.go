@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -99,9 +100,6 @@ func (s *PostgresStore) CreateRoute(ctx context.Context, tenantCtx db.TenantCont
 	timeoutMs := derefInt32(params.TimeoutMs, DefaultTimeoutMs)
 	backoffInitialMs := derefInt32(params.BackoffInitialMs, DefaultBackoffInitialMs)
 	backoffMaxMs := derefInt32(params.BackoffMaxMs, DefaultBackoffMaxMs)
-	if params.BackoffMaxMs == nil && backoffInitialMs > backoffMaxMs {
-		backoffMaxMs = backoffInitialMs
-	}
 	rateLimitPerSec := derefInt32(params.RateLimitPerSec, 0)
 	rateLimitBurst := derefInt32(params.RateLimitBurst, 0)
 	if params.RateLimitBurst == nil && rateLimitPerSec > 0 {
@@ -826,7 +824,7 @@ func mapRouteRow(r sqlcgen.Route) (RouteRecord, error) {
 		Headers:                           headers,
 		KeyVersion:                        r.KeyVersion,
 		HasSecondarySecret:                r.SecondaryKeyVersion != nil,
-		SecretRotatedAt:                   r.SecretRotatedAt,
+		SecretRotatedAt:                   utcTimePtr(r.SecretRotatedAt),
 		MaxAttempts:                       r.MaxAttempts,
 		TimeoutMs:                         r.TimeoutMs,
 		BackoffInitialMs:                  r.BackoffInitialMs,
@@ -871,18 +869,26 @@ func mapDeadLetterEventRow(r sqlcgen.DeadLetterEvent) DeadLetterEventRecord {
 		RouteID:              r.RouteID,
 		CanonicalEventID:     r.CanonicalEventID,
 		LastAttemptID:        r.LastAttemptID,
-		LastAttemptCreatedAt: r.LastAttemptCreatedAt,
+		LastAttemptCreatedAt: utcTimePtr(r.LastAttemptCreatedAt),
 		Reason:               r.Reason,
 		Status:               r.Status,
 		AttemptCount:         r.AttemptCount,
 		LastHTTPStatus:       r.LastHttpStatus,
 		LastError:            r.LastError,
 		ReplayCount:          r.ReplayCount,
-		ReplayedAt:           r.ReplayedAt,
-		ResolvedAt:           r.ResolvedAt,
+		ReplayedAt:           utcTimePtr(r.ReplayedAt),
+		ResolvedAt:           utcTimePtr(r.ResolvedAt),
 		CreatedAt:            r.CreatedAt.UTC(),
 		UpdatedAt:            r.UpdatedAt.UTC(),
 	}
+}
+
+func utcTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
 }
 
 func pageQueryLimit(limit int) int32 {

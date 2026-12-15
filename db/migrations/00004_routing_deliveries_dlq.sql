@@ -50,7 +50,8 @@ CREATE TABLE public.routes (
     (secondary_secret_ciphertext IS NULL) = (secondary_key_version IS NULL)
   ),
   CONSTRAINT routes_rate_limit_burst_consistency CHECK (
-    rate_limit_per_sec = 0 OR rate_limit_burst >= 1
+    (rate_limit_per_sec = 0 AND rate_limit_burst = 0)
+    OR (rate_limit_per_sec > 0 AND rate_limit_burst >= 1)
   ),
   CONSTRAINT routes_live_https_only CHECK (
     environment <> 'live' OR starts_with(target_url, 'https://')
@@ -202,6 +203,8 @@ CREATE INDEX idx_dead_letter_events_tenant_env_status
   ON public.dead_letter_events (tenant_id, environment, status, created_at DESC, id DESC);
 CREATE INDEX idx_dead_letter_events_tenant_env_route_status
   ON public.dead_letter_events (tenant_id, environment, route_id, status, created_at DESC, id DESC);
+CREATE INDEX idx_dead_letter_events_tenant_env_event
+  ON public.dead_letter_events (tenant_id, environment, canonical_event_id, created_at DESC, id DESC);
 
 CREATE TRIGGER trg_dead_letter_events_no_delete
   BEFORE DELETE OR TRUNCATE ON public.dead_letter_events

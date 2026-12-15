@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -162,19 +163,19 @@ RETURNING
 `
 
 type InsertRawEventParams struct {
-	ID                uuid.UUID `json:"id"`
-	CreatedAt         time.Time `json:"created_at"`
-	TenantID          uuid.UUID `json:"tenant_id"`
-	Environment       string    `json:"environment"`
-	SourceID          uuid.UUID `json:"source_id"`
-	ExternalEventID   string    `json:"external_event_id"`
-	Provider          string    `json:"provider"`
-	ProviderEventType string    `json:"provider_event_type"`
-	Headers           []byte    `json:"headers"`
-	Payload           []byte    `json:"payload"`
-	PayloadSha256     []byte    `json:"payload_sha256"`
-	ContentType       string    `json:"content_type"`
-	RequestID         string    `json:"request_id"`
+	ID                uuid.UUID       `json:"id"`
+	CreatedAt         time.Time       `json:"created_at"`
+	TenantID          uuid.UUID       `json:"tenant_id"`
+	Environment       string          `json:"environment"`
+	SourceID          uuid.UUID       `json:"source_id"`
+	ExternalEventID   string          `json:"external_event_id"`
+	Provider          string          `json:"provider"`
+	ProviderEventType string          `json:"provider_event_type"`
+	Headers           json.RawMessage `json:"headers"`
+	Payload           []byte          `json:"payload"`
+	PayloadSha256     []byte          `json:"payload_sha256"`
+	ContentType       string          `json:"content_type"`
+	RequestID         string          `json:"request_id"`
 }
 
 type InsertRawEventRow struct {

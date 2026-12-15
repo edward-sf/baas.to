@@ -83,17 +83,25 @@ func authenticatedAPIKeyFromContext(ctx context.Context) (db.AuthenticatedAPIKey
 }
 
 func requiredScopeForAPIRequest(method, path string) (scope string, protected bool) {
+	isReadMethod := method == http.MethodGet || method == http.MethodHead
 	switch {
 	case path == "/v1/routes" || strings.HasPrefix(path, "/v1/routes/"):
-		if method == http.MethodGet || method == http.MethodHead {
+		if isReadMethod {
 			return "read", true
 		}
 		return "admin", true
+	case path == "/v1/dlq" || strings.HasPrefix(path, "/v1/dlq/"):
+		if isReadMethod {
+			return "read", true
+		}
+		return "replay", true
 	case path == "/v1/events" || strings.HasPrefix(path, "/v1/events/"),
 		path == "/v1/transactions" || strings.HasPrefix(path, "/v1/transactions/"),
-		path == "/v1/deliveries" || strings.HasPrefix(path, "/v1/deliveries/"),
-		path == "/v1/dlq" || strings.HasPrefix(path, "/v1/dlq/"):
-		return "read", true
+		path == "/v1/deliveries" || strings.HasPrefix(path, "/v1/deliveries/"):
+		if isReadMethod {
+			return "read", true
+		}
+		return "admin", true
 	default:
 		return "", false
 	}

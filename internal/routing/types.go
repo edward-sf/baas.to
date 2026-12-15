@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -233,6 +234,16 @@ func (r CreatedRouteRecord) LogValue() slog.Value {
 	)
 }
 
+// String implements fmt.Stringer without exposing SigningSecret.
+func (r CreatedRouteRecord) String() string {
+	return fmt.Sprintf("CreatedRouteRecord{id=%s, name=%q, signing_secret=[REDACTED]}", r.ID, r.Name)
+}
+
+// GoString implements fmt.GoStringer without exposing SigningSecret.
+func (r CreatedRouteRecord) GoString() string {
+	return r.String()
+}
+
 // CreateRouteParams configures a new downstream webhook route.
 type CreateRouteParams struct {
 	Name                              string
@@ -263,6 +274,16 @@ func (p CreateRouteParams) LogValue() slog.Value {
 		slog.String("payload_format", string(p.PayloadFormat)),
 		slog.String("signing_secret", "[REDACTED]"),
 	)
+}
+
+// String implements fmt.Stringer without exposing SigningSecret.
+func (p CreateRouteParams) String() string {
+	return fmt.Sprintf("CreateRouteParams{name=%q, target_url=%q, signing_secret=[REDACTED]}", p.Name, p.TargetURL)
+}
+
+// GoString implements fmt.GoStringer without exposing SigningSecret.
+func (p CreateRouteParams) GoString() string {
+	return p.String()
 }
 
 // UpdateRouteParams specifies partial field updates applied atomically under FOR UPDATE.
@@ -390,8 +411,9 @@ func ValidateRouteName(name string) (string, error) {
 	return trimmed, nil
 }
 
-// ValidateTargetURL validates downstream webhook URL syntax and scheme policy
-// (HTTPS strictly required in live; HTTP or HTTPS permitted in sandbox).
+// ValidateTargetURL validates downstream webhook URL syntax, port range, and scheme policy
+// (HTTPS strictly required in live; HTTP or HTTPS permitted in sandbox), returning the URL
+// with its scheme normalized to lowercase.
 // Network-level SSRF enforcement runs inside net.Dialer.Control at delivery time.
 func ValidateTargetURL(env db.Environment, rawURL string) (string, error) {
 	if rawURL == "" || strings.TrimSpace(rawURL) != rawURL || len(rawURL) > maxTargetURLLen || !utf8.ValidString(rawURL) {
@@ -420,13 +442,22 @@ func ValidateTargetURL(env db.Environment, rawURL string) (string, error) {
 	if parsed.Host == "" || parsed.Hostname() == "" {
 		return "", fmt.Errorf("%w: target_url must include a host", ErrInvalidInput)
 	}
+	if strings.HasSuffix(parsed.Host, ":") {
+		return "", fmt.Errorf("%w: target_url must not have an empty port", ErrInvalidInput)
+	}
+	if rawPort := parsed.Port(); rawPort != "" {
+		portNum, portErr := strconv.Atoi(rawPort)
+		if portErr != nil || portNum < 1 || portNum > 65535 {
+			return "", fmt.Errorf("%w: target_url port must be in [1, 65535]", ErrInvalidInput)
+		}
+	}
 	if parsed.User != nil {
 		return "", fmt.Errorf("%w: target_url must not embed credentials", ErrInvalidInput)
 	}
 	if parsed.Fragment != "" {
 		return "", fmt.Errorf("%w: target_url must not include a fragment", ErrInvalidInput)
 	}
-	return rawURL, nil
+	return scheme + rawURL[len(parsed.Scheme):], nil
 }
 
 // ValidateSigningSecret checks an optional caller-supplied outbound signing secret.
@@ -613,6 +644,9 @@ func ValidatePolicy(
 	if rateLimitBurst < 0 || rateLimitBurst > MaxRateLimitBurst {
 		return fmt.Errorf("%w: rate_limit_burst must be in [0, %d]", ErrInvalidInput, MaxRateLimitBurst)
 	}
+	if rateLimitPerSec == 0 && rateLimitBurst != 0 {
+		return fmt.Errorf("%w: rate_limit_burst must be 0 when rate_limit_per_sec is 0", ErrInvalidInput)
+	}
 	if rateLimitPerSec > 0 && rateLimitBurst < 1 {
 		return fmt.Errorf("%w: rate_limit_burst must be >= 1 when rate_limit_per_sec > 0", ErrInvalidInput)
 	}
@@ -663,7 +697,7 @@ func isReservedOutboundHeader(lowerName string) bool {
 		return true
 	}
 	switch lowerName {
-	case "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "content-type":
+	case "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "content-type", "content-encoding", "expect":
 		return true
 	default:
 		return false

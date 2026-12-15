@@ -25,15 +25,15 @@ func TestRouteValidationAndLogRedaction(t *testing.T) {
 		}
 	}
 
-	// Target URLs: live requires HTTPS; sandbox permits HTTP and HTTPS.
-	if _, err := ValidateTargetURL(db.EnvLive, "https://hooks.example.com/v1/events"); err != nil {
-		t.Fatalf("ValidateTargetURL(live, https) error = %v", err)
+	// Target URLs: live requires HTTPS; sandbox permits HTTP and HTTPS; uppercase schemes normalize to lowercase.
+	if got, err := ValidateTargetURL(db.EnvLive, "HTTPS://hooks.example.com:8443/v1/Events?a=1"); err != nil || got != "https://hooks.example.com:8443/v1/Events?a=1" {
+		t.Fatalf("ValidateTargetURL(live, HTTPS) = (%q, %v)", got, err)
 	}
 	if _, err := ValidateTargetURL(db.EnvLive, "http://hooks.example.com/v1/events"); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("ValidateTargetURL(live, http) err = %v, want ErrInvalidInput", err)
 	}
-	if _, err := ValidateTargetURL(db.EnvSandbox, "http://hooks.example.com/v1/events"); err != nil {
-		t.Fatalf("ValidateTargetURL(sandbox, http) error = %v", err)
+	if got, err := ValidateTargetURL(db.EnvSandbox, "HTTP://hooks.example.com:8080/v1/events"); err != nil || got != "http://hooks.example.com:8080/v1/events" {
+		t.Fatalf("ValidateTargetURL(sandbox, HTTP) = (%q, %v)", got, err)
 	}
 	for _, badURL := range []string{
 		"",
@@ -43,6 +43,9 @@ func TestRouteValidationAndLogRedaction(t *testing.T) {
 		"https://hooks.example.com/v1#frag",
 		"https:///missing-host",
 		"https://hooks.example.com/\r\nbad",
+		"https://hooks.example.com:/v1",
+		"https://hooks.example.com:0/v1",
+		"https://hooks.example.com:70000/v1",
 	} {
 		if _, err := ValidateTargetURL(db.EnvSandbox, badURL); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("ValidateTargetURL(sandbox, %q) err = %v, want ErrInvalidInput", badURL, err)
@@ -59,6 +62,8 @@ func TestRouteValidationAndLogRedaction(t *testing.T) {
 		{"X-Baas-Signature": "spoof"},
 		{"Proxy-Authorization": "Basic abc"},
 		{"Content-Type": "text/plain"},
+		{"Content-Encoding": "gzip"},
+		{"Expect": "100-continue"},
 		{"X-Dup": "1", "x-dup": "2"},
 		{"X-CRLF": "val\r\nInjected: 1"},
 		{"Bad Name": "val"},
@@ -109,23 +114,27 @@ func TestRouteValidationAndLogRedaction(t *testing.T) {
 	if pErr := ValidatePolicy(8, 10000, 1000, 60000, 10, 0, 5, 60, 1); !errors.Is(pErr, ErrInvalidInput) {
 		t.Fatalf("rate_limit_per_sec > 0 with burst 0 err = %v, want ErrInvalidInput", pErr)
 	}
+	if pErr := ValidatePolicy(8, 10000, 1000, 60000, 0, 50, 5, 60, 1); !errors.Is(pErr, ErrInvalidInput) {
+		t.Fatalf("rate_limit_per_sec == 0 with burst > 0 err = %v, want ErrInvalidInput", pErr)
+	}
 
-	// Log redaction on signing secrets
+	// Log/String/GoString redaction on signing secrets
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
 	secretVal := "baas_sig_synthetic_never_log_me_1234567890"
-	logger.Info("test",
-		slog.Any("created", CreatedRouteRecord{
-			RouteRecord:   RouteRecord{ID: uuid.Must(uuid.NewV7()), TenantID: uuid.Must(uuid.NewV7()), Environment: "live", Name: "Sink"},
-			SigningSecret: secretVal,
-		}),
-		slog.Any("params", CreateRouteParams{
-			Name:          "Sink",
-			TargetURL:     "https://hooks.example.com/v1",
-			SigningSecret: secretVal,
-		}),
-	)
-	if strings.Contains(buf.String(), secretVal) {
-		t.Fatalf("signing secret leaked into slog output: %s", buf.String())
+	createdRec := CreatedRouteRecord{
+		RouteRecord:   RouteRecord{ID: uuid.Must(uuid.NewV7()), TenantID: uuid.Must(uuid.NewV7()), Environment: "live", Name: "Sink"},
+		SigningSecret: secretVal,
+	}
+	createParams := CreateRouteParams{
+		Name:          "Sink",
+		TargetURL:     "https://hooks.example.com/v1",
+		SigningSecret: secretVal,
+	}
+	logger.Info("test", slog.Any("created", createdRec), slog.Any("params", createParams))
+	for _, out := range []string{buf.String(), createdRec.String(), createdRec.GoString(), createParams.String(), createParams.GoString()} {
+		if strings.Contains(out, secretVal) {
+			t.Fatalf("signing secret leaked into formatted output: %s", out)
+		}
 	}
 }

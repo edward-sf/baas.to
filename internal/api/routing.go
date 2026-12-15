@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -35,6 +36,27 @@ type CreateRouteRequestBody struct {
 	CircuitBreakerFailureThreshold    *int32            `json:"circuit_breaker_failure_threshold,omitempty" minimum:"1" maximum:"1000" doc:"Consecutive failures required to open circuit breaker (default 5)."`
 	CircuitBreakerOpenSeconds         *int32            `json:"circuit_breaker_open_seconds,omitempty" minimum:"5" maximum:"86400" doc:"Cooldown duration in seconds before half-open probes (default 60)."`
 	CircuitBreakerHalfOpenMaxRequests *int32            `json:"circuit_breaker_half_open_max_requests,omitempty" minimum:"1" maximum:"100" doc:"Max concurrent probe deliveries in half-open state (default 1)."`
+}
+
+// LogValue implements slog.LogValuer to redact SigningSecret from structured logs.
+func (b CreateRouteRequestBody) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("name", b.Name),
+		slog.String("target_url", b.TargetURL),
+		slog.String("status", b.Status),
+		slog.String("payload_format", b.PayloadFormat),
+		slog.String("signing_secret", "[REDACTED]"),
+	)
+}
+
+// String implements fmt.Stringer without exposing SigningSecret.
+func (b CreateRouteRequestBody) String() string {
+	return fmt.Sprintf("CreateRouteRequestBody{name=%q, target_url=%q, signing_secret=[REDACTED]}", b.Name, b.TargetURL)
+}
+
+// GoString implements fmt.GoStringer without exposing SigningSecret.
+func (b CreateRouteRequestBody) GoString() string {
+	return b.String()
 }
 
 // CreateRouteInput wraps the POST /v1/routes request body.
@@ -174,7 +196,7 @@ func (s *Server) registerRoutingRoutes(store routing.Store) {
 		DefaultStatus: http.StatusCreated,
 		MaxBodyBytes:  maxRouteManagementBodyBytes,
 		Security:      bearerSecurity,
-		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *CreateRouteInput) (*CreateRouteOutput, error) {
 		authed, ok := authenticatedAPIKeyFromContext(ctx)
 		if !ok {
@@ -278,7 +300,7 @@ func (s *Server) registerRoutingRoutes(store routing.Store) {
 		Tags:         []string{"routes"},
 		MaxBodyBytes: maxRouteManagementBodyBytes,
 		Security:     bearerSecurity,
-		Errors:       []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		Errors:       []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *UpdateRouteInput) (*UpdateRouteOutput, error) {
 		authed, ok := authenticatedAPIKeyFromContext(ctx)
 		if !ok {

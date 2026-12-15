@@ -230,6 +230,31 @@ VALUES (
 )
 RETURNING id, created_at;
 
+-- name: GetDeliveryAttemptByKey :one
+SELECT
+  id,
+  created_at,
+  tenant_id,
+  environment,
+  route_id,
+  canonical_event_id,
+  delivery_id,
+  idempotency_key,
+  attempt_number,
+  status,
+  http_status,
+  latency_ms,
+  error_code,
+  error_message,
+  response_snippet,
+  is_replay
+FROM public.delivery_attempts
+WHERE tenant_id = $1
+  AND environment = $2
+  AND created_at = $3
+  AND id = $4
+LIMIT 1;
+
 -- name: GetDeliveryAttemptByID :one
 SELECT
   id,
@@ -256,6 +281,11 @@ ORDER BY created_at DESC
 LIMIT 1;
 
 -- name: UpsertDeadLetterEvent :one
+-- Atomically records or re-escalates a dead_letter_events row inside Worker.Work Tx 2.
+-- Accumulates attempt_count across retries/replays, preserves operator-ignored rows unless
+-- is_replay is true, prevents duplicate increment on identical last_attempt_id, and guards
+-- last_attempt_* metadata against out-of-order older timestamps.
+-- Returns pgx.ErrNoRows when an existing ignored row or duplicate attempt is skipped cleanly.
 INSERT INTO public.dead_letter_events (
   id,
   tenant_id,
@@ -275,15 +305,57 @@ VALUES (
 )
 ON CONFLICT (tenant_id, environment, route_id, canonical_event_id) DO UPDATE
 SET
-  last_attempt_id = EXCLUDED.last_attempt_id,
-  last_attempt_created_at = EXCLUDED.last_attempt_created_at,
-  reason = EXCLUDED.reason,
+  last_attempt_id = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NOT NULL
+      AND (
+        public.dead_letter_events.last_attempt_created_at IS NULL
+        OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+      )
+    THEN EXCLUDED.last_attempt_id
+    ELSE public.dead_letter_events.last_attempt_id
+  END,
+  last_attempt_created_at = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NOT NULL
+      AND (
+        public.dead_letter_events.last_attempt_created_at IS NULL
+        OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+      )
+    THEN EXCLUDED.last_attempt_created_at
+    ELSE public.dead_letter_events.last_attempt_created_at
+  END,
+  reason = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NULL
+      OR public.dead_letter_events.last_attempt_created_at IS NULL
+      OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+    THEN EXCLUDED.reason
+    ELSE public.dead_letter_events.reason
+  END,
   status = 'open',
-  attempt_count = EXCLUDED.attempt_count,
-  last_http_status = EXCLUDED.last_http_status,
-  last_error = EXCLUDED.last_error,
+  attempt_count = public.dead_letter_events.attempt_count + EXCLUDED.attempt_count,
+  last_http_status = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NULL
+      OR public.dead_letter_events.last_attempt_created_at IS NULL
+      OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+    THEN EXCLUDED.last_http_status
+    ELSE public.dead_letter_events.last_http_status
+  END,
+  last_error = CASE
+    WHEN EXCLUDED.last_attempt_created_at IS NULL
+      OR public.dead_letter_events.last_attempt_created_at IS NULL
+      OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+    THEN EXCLUDED.last_error
+    ELSE public.dead_letter_events.last_error
+  END,
   resolved_at = NULL,
   updated_at = now()
+WHERE (
+  public.dead_letter_events.status <> 'ignored'
+  OR sqlc.arg(is_replay)::boolean
+)
+AND (
+  public.dead_letter_events.last_attempt_id IS DISTINCT FROM EXCLUDED.last_attempt_id
+  OR EXCLUDED.last_attempt_id IS NULL
+)
 RETURNING
   id,
   tenant_id,
