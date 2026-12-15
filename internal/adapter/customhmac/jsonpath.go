@@ -38,7 +38,7 @@ type pathSegment struct {
 
 // JSONPath is a validated, compiled single-node JSONPath expression (strict RFC 9535 subset).
 // Supported syntax:
-//   - Root `$` followed by 1..16 deterministic segments
+//   - Root `$` followed by 1..16 deterministic segments (starting with an object property)
 //   - Dot property access: `.field_name` (`[A-Za-z0-9_-]+`)
 //   - Quoted bracket property access: `['field.name']` or `["field name"]`
 //   - Bounded non-negative array index: `[0]`..`[1024]`
@@ -61,7 +61,7 @@ func (p JSONPath) IsZero() bool {
 	return len(p.segments) == 0
 }
 
-// ParseJSONPath parses and validates a single-node JSONPath expression.
+// ParseJSONPath parses and validates a single-node JSONPath expression against a root JSON object.
 func ParseJSONPath(expr string) (JSONPath, error) {
 	if expr == "" {
 		return JSONPath{}, errors.New("JSONPath expression must not be empty")
@@ -84,7 +84,7 @@ func ParseJSONPath(expr string) (JSONPath, error) {
 		return JSONPath{}, fmt.Errorf("JSONPath %q must start with '$'", expr)
 	}
 	if len(expr) == 1 {
-		return JSONPath{}, errors.New("JSONPath '$' must specify at least one property or index segment")
+		return JSONPath{}, errors.New("JSONPath '$' must specify at least one property segment")
 	}
 
 	var segments []pathSegment
@@ -123,11 +123,15 @@ func ParseJSONPath(expr string) (JSONPath, error) {
 			if err != nil {
 				return JSONPath{}, err
 			}
+			if len(segments) == 0 && seg.kind == segmentIndex {
+				return JSONPath{}, fmt.Errorf("JSONPath %q: root payload must be a JSON object (leading array index is not supported)", expr)
+			}
 			segments = append(segments, seg)
 			i = nextIdx
 
 		default:
-			return JSONPath{}, fmt.Errorf("JSONPath %q: unexpected character %q at offset %d", expr, expr[i], i)
+			r, _ := utf8.DecodeRuneInString(expr[i:])
+			return JSONPath{}, fmt.Errorf("JSONPath %q: unexpected character %q at offset %d", expr, r, i)
 		}
 	}
 
@@ -157,7 +161,8 @@ func parseBracketSegment(expr string, openIdx int) (seg pathSegment, nextIdx int
 				}
 				esc := expr[i]
 				if esc != quote && esc != '\\' {
-					return pathSegment{}, 0, fmt.Errorf("JSONPath %q: unsupported escape '\\%c' in bracket key", expr, esc)
+					r, _ := utf8.DecodeRuneInString(expr[i:])
+					return pathSegment{}, 0, fmt.Errorf("JSONPath %q: unsupported escape '\\%c' in bracket key", expr, r)
 				}
 				sb.WriteByte(esc)
 				i++
@@ -248,10 +253,10 @@ func (p JSONPath) Evaluate(doc map[string]any) (val any, found bool) {
 	return cur, true
 }
 
-// decodeJSONObjectDocument validates UTF-8 and single-JSON-object structure and decodes
-// using json.Decoder.UseNumber() so numeric values remain exact json.Number (never float64).
-// PostgreSQL JSONB NUL-safety is enforced on emitted canonical fields so ignored raw fields
-// containing \u0000 do not cause false payment ingestion/normalization failures.
+// decodeJSONObjectDocument validates UTF-8 and single-JSON-object structure in a single
+// decoding pass using json.Decoder.UseNumber() so numeric values remain exact json.Number
+// (never float64). PostgreSQL JSONB NUL-safety is enforced on emitted canonical fields so
+// ignored raw fields containing \u0000 do not cause false payment failures.
 func decodeJSONObjectDocument(raw []byte) (map[string]any, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -260,7 +265,7 @@ func decodeJSONObjectDocument(raw []byte) (map[string]any, error) {
 	if !utf8.Valid(trimmed) {
 		return nil, errors.New("JSON payload must be valid UTF-8")
 	}
-	if trimmed[0] != '{' || !json.Valid(trimmed) {
+	if trimmed[0] != '{' {
 		return nil, errors.New("JSON payload must be a valid JSON object")
 	}
 

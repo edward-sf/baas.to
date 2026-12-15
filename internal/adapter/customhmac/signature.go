@@ -173,11 +173,12 @@ func decodeSignatureValue(cfg Config, rawSig string, digestSize int) ([]byte, bo
 		}
 		return decoded, true
 	case EncodingBase64:
-		// Go's base64.StdEncoding.DecodeString ignores embedded \r and \n; reject them explicitly.
+		// Go's base64.StdEncoding.Strict() enforces zeroed trailing padding bits,
+		// while still ignoring embedded \r and \n — reject \r and \n explicitly.
 		if strings.ContainsAny(encoded, "\r\n") {
 			return nil, false
 		}
-		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
 		if err != nil || len(decoded) != digestSize {
 			return nil, false
 		}

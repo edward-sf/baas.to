@@ -3,6 +3,8 @@ package customhmac_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -628,5 +630,402 @@ func TestUnparseablePayloadsReturnErrUnparseable(t *testing.T) {
 				t.Fatalf("%s: NormalizeAndValidate() = %v, want ErrUnparseablePayload", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestSecurityAndBoundaryRegressions(t *testing.T) {
+	t.Parallel()
+
+	reg := newTestRegistry(t)
+	a := customhmac.New()
+	now := time.Unix(1735689600, 0).UTC()
+	secret := []byte("synthetic_regression_secret")
+
+	// H1: Unsigned X-Webhook-Event-Id / X-Webhook-Event-Type headers must NOT override
+	// HMAC-signed mapping.external_event_id / mapping.event_type (prevents dedup bypass & event-type spoofing).
+	signedMapCfg := json.RawMessage(`{
+		"timestamp_header": "",
+		"mapping": {
+			"external_event_id": "$.meta.event_id",
+			"event_type": "$.meta.kind",
+			"external_object_id": "$.tx.id",
+			"amount_minor": "$.tx.amount",
+			"default_currency": "USD",
+			"default_direction": "credit",
+			"default_status": "settled",
+			"event_type_map": {"PAY_OK": "payment.succeeded", "KYC_NOTE": "account.updated"},
+			"non_financial_event_types": ["KYC_NOTE"]
+		}
+	}`)
+	signedBody := []byte(`{"meta":{"event_id":"evt_signed_1","kind":"PAY_OK"},"tx":{"id":"tx_signed_1","amount":5000}}`)
+	spoofHdrs := http.Header{
+		customhmac.DefaultEventIDHeader:   []string{"evt_spoofed_bypass"},
+		customhmac.DefaultEventTypeHeader: []string{"KYC_NOTE"},
+	}
+
+	meta, err := ingest.ExtractEventMetadata(ingest.ProviderCustomHMAC, spoofHdrs, signedBody, signedMapCfg)
+	if err != nil {
+		t.Fatalf("ExtractEventMetadata(H1 spoofed headers) error = %v", err)
+	}
+	if meta.ExternalEventID != "evt_signed_1" || meta.ProviderEventType != "PAY_OK" {
+		t.Fatalf("H1 regression: unsigned headers overrode signed body: %+v", meta)
+	}
+	clsH1, err := a.ClassifyEvent(t.Context(), adapter.ClassifyInput{
+		Headers:      spoofHdrs,
+		RawBody:      signedBody,
+		SourceConfig: signedMapCfg,
+	})
+	if err != nil || clsH1.ProviderEventType != "PAY_OK" || clsH1.CanonicalType != domain.EventPaymentSucceeded || !clsH1.Financial {
+		t.Fatalf("ClassifyEvent(H1 spoofed header) = (%+v, %v)", clsH1, err)
+	}
+	// Mismatched input.ExternalEventID or input.ProviderEventType against signed body fails closed in Normalize.
+	if _, mErr := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+		TenantID:          uuid.Must(uuid.NewV7()),
+		Environment:       db.EnvSandbox,
+		SourceID:          uuid.Must(uuid.NewV7()),
+		RawEventID:        uuid.Must(uuid.NewV7()),
+		RawEventCreatedAt: now,
+		ExternalEventID:   "evt_spoofed_bypass",
+		RawBody:           signedBody,
+		SourceConfig:      signedMapCfg,
+	}); !errors.Is(mErr, adapter.ErrUnparseablePayload) {
+		t.Fatalf("Normalize(mismatched ExternalEventID) = %v, want ErrUnparseablePayload", mErr)
+	}
+	if _, mErr := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+		TenantID:          uuid.Must(uuid.NewV7()),
+		Environment:       db.EnvSandbox,
+		SourceID:          uuid.Must(uuid.NewV7()),
+		RawEventID:        uuid.Must(uuid.NewV7()),
+		RawEventCreatedAt: now,
+		ExternalEventID:   "evt_signed_1",
+		ProviderEventType: "KYC_NOTE",
+		RawBody:           signedBody,
+		SourceConfig:      signedMapCfg,
+	}); !errors.Is(mErr, adapter.ErrUnparseablePayload) {
+		t.Fatalf("Normalize(mismatched ProviderEventType) = %v, want ErrUnparseablePayload", mErr)
+	}
+	// Dual explicit header + JSONPath config fails fast at ValidateConfig time.
+	for _, dualCfg := range []string{
+		`{"event_id_header":"X-Partner-Id","mapping":{"external_event_id":"$.id"}}`,
+		`{"event_type_header":"X-Partner-Type","mapping":{"event_type":"$.type"}}`,
+	} {
+		if vErr := reg.ValidateSource(adapter.ProviderCustomHMAC, json.RawMessage(dualCfg)); !errors.Is(vErr, adapter.ErrInvalidSourceConfig) {
+			t.Fatalf("ValidateSource(%s) = %v, want ErrInvalidSourceConfig", dualCfg, vErr)
+		}
+	}
+
+	// M1: occurred_at bounds (zero time, microseconds, nanoseconds, MaxInt64, 0, -1, gap rejected; valid s/ms & null fallback accepted).
+	tsCfg := json.RawMessage(`{"mapping":{"external_event_id":"$.id","event_type":"$.type","external_object_id":"$.tx","occurred_at":"$.ts","amount_minor":"$.amt","default_currency":"USD","default_direction":"credit","default_status":"settled"}}`)
+	for _, badTS := range []string{
+		`"0001-01-01T00:00:00Z"`,
+		`"1969-12-31T23:59:59Z"`,
+		`0`,
+		`-1`,
+		`1735689600000000`,
+		`1735689600000000000`,
+		strconv.FormatInt(math.MaxInt64, 10),
+		`500000000000`, // gap between maxUnixSeconds (~2.53e11) and minUnixMillis (1e12)
+	} {
+		body := []byte(fmt.Sprintf(`{"id":"e_ts","type":"payment.succeeded","tx":"tx_1","ts":%s,"amt":100}`, badTS))
+		if _, tsErr := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+			TenantID:          uuid.Must(uuid.NewV7()),
+			Environment:       db.EnvSandbox,
+			SourceID:          uuid.Must(uuid.NewV7()),
+			RawEventID:        uuid.Must(uuid.NewV7()),
+			RawEventCreatedAt: now,
+			RawBody:           body,
+			SourceConfig:      tsCfg,
+		}); !errors.Is(tsErr, adapter.ErrUnparseablePayload) {
+			t.Fatalf("Normalize(bad occurred_at %s) = %v, want ErrUnparseablePayload", badTS, tsErr)
+		}
+	}
+	// Null occurred_at falls back to RawEventCreatedAt; valid Unix seconds and Unix ms boundary succeed.
+	for _, goodTS := range []struct {
+		raw  string
+		want time.Time
+	}{
+		{`null`, now},
+		{`1735689600`, time.Unix(1735689600, 0).UTC()},
+		{`1000000000000`, time.UnixMilli(1000000000000).UTC()},
+	} {
+		body := []byte(fmt.Sprintf(`{"id":"e_ts_ok","type":"payment.succeeded","tx":"tx_1","ts":%s,"amt":100}`, goodTS.raw))
+		res, okErr := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+			TenantID:          uuid.Must(uuid.NewV7()),
+			Environment:       db.EnvSandbox,
+			SourceID:          uuid.Must(uuid.NewV7()),
+			RawEventID:        uuid.Must(uuid.NewV7()),
+			RawEventCreatedAt: now,
+			RawBody:           body,
+			SourceConfig:      tsCfg,
+		})
+		if okErr != nil || !res.Event.OccurredAt.Equal(goodTS.want) {
+			t.Fatalf("Normalize(good occurred_at %s) = (%v, %v), want %v", goodTS.raw, res.Event.OccurredAt, okErr, goodTS.want)
+		}
+	}
+
+	// M2: provider_event_type > 256 bytes with a space at byte 256 must NOT leave trailing whitespace.
+	spaceAt256 := strings.Repeat("a", 255) + " trailing"
+	metaM2, err := ingest.ExtractEventMetadata(ingest.ProviderCustomHMAC, nil, []byte(`{"id":"evt_m2","type":"`+spaceAt256+`"}`), nil)
+	if err != nil {
+		t.Fatalf("ExtractEventMetadata(M2) error = %v", err)
+	}
+	if strings.TrimSpace(metaM2.ProviderEventType) != metaM2.ProviderEventType || len(metaM2.ProviderEventType) != 255 {
+		t.Fatalf("M2 truncated type has trailing space or bad len: %q (len=%d)", metaM2.ProviderEventType, len(metaM2.ProviderEventType))
+	}
+	if _, normErr := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+		TenantID:          uuid.Must(uuid.NewV7()),
+		Environment:       db.EnvSandbox,
+		SourceID:          uuid.Must(uuid.NewV7()),
+		RawEventID:        uuid.Must(uuid.NewV7()),
+		RawEventCreatedAt: now,
+		ExternalEventID:   metaM2.ExternalEventID,
+		ProviderEventType: metaM2.ProviderEventType,
+		RawBody:           []byte(`{"id":"evt_m2","type":"` + spaceAt256 + `"}`),
+		SourceConfig:      json.RawMessage(`{}`),
+	}); normErr != nil {
+		t.Fatalf("NormalizeAndValidate(M2 truncated type) error = %v", normErr)
+	}
+
+	// M3: Non-canonical base64 trailing padding bits must be rejected (strict base64).
+	b64CfgRaw := json.RawMessage(`{"signature_encoding":"base64","signature_prefix":"","timestamp_header":""}`)
+	b64Cfg, err := customhmac.ParseAndValidateConfig(b64CfgRaw)
+	if err != nil {
+		t.Fatalf("ParseAndValidateConfig(b64) error = %v", err)
+	}
+	validB64, err := customhmac.ComputeSignature(b64Cfg, secret, "", signedBody)
+	if err != nil {
+		t.Fatalf("ComputeSignature(b64) error = %v", err)
+	}
+	// Flip the lowest bit of the 43rd char (index 42, before '=') to create a non-canonical padding-bit variant.
+	alphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	ch42 := validB64[42]
+	idx42 := strings.IndexByte(alphabet, ch42)
+	malleableB64 := validB64[:42] + string(alphabet[idx42^1]) + validB64[43:]
+	if vErr := a.VerifySignature(t.Context(), adapter.VerifyInput{
+		Headers:       http.Header{customhmac.DefaultSignatureHeader: []string{malleableB64}},
+		RawBody:       signedBody,
+		PrimarySecret: secret,
+		SourceConfig:  b64CfgRaw,
+		Now:           now,
+	}); !errors.Is(vErr, adapter.ErrInvalidSignature) {
+		t.Fatalf("VerifySignature(non-canonical base64 padding bits) = %v, want ErrInvalidSignature", vErr)
+	}
+
+	// M4: signature_header collisions with ScrubHeaders allowlist or metadata/timestamp headers fail fast.
+	for _, collideCfg := range []string{
+		`{"signature_header":"User-Agent"}`,
+		`{"signature_header":"content-type"}`,
+		`{"signature_header":"X-Webhook-Timestamp","timestamp_header":""}`,
+		`{"signature_header":"X-Partner-Shared","timestamp_header":"x-partner-shared"}`,
+		`{"signature_header":"X-Same","event_id_header":"X-Same"}`,
+		`{"signature_header":"X-Same","event_type_header":"X-Same"}`,
+	} {
+		if vErr := reg.ValidateSource(adapter.ProviderCustomHMAC, json.RawMessage(collideCfg)); !errors.Is(vErr, adapter.ErrInvalidSourceConfig) {
+			t.Fatalf("ValidateSource(collision %s) = %v, want ErrInvalidSourceConfig", collideCfg, vErr)
+		}
+	}
+
+	// M5: ingest.VerifySignature wraps corrupt custom_hmac SourceConfig in adapter.ErrInvalidSourceConfig.
+	if vErr := ingest.VerifySignature(ingest.ProviderCustomHMAC, http.Header{}, signedBody, secret, nil, 5*time.Minute, []byte(`{"unknown":true}`), now); !errors.Is(vErr, adapter.ErrInvalidSourceConfig) {
+		t.Fatalf("ingest.VerifySignature(bad config) = %v, want ErrInvalidSourceConfig", vErr)
+	}
+
+	// M6: ClassifyEvent rejects control chars / NUL in header-sourced ProviderEventType.
+	if _, cErr := a.ClassifyEvent(t.Context(), adapter.ClassifyInput{
+		Headers: http.Header{customhmac.DefaultEventTypeHeader: []string{"bad\x00type"}},
+	}); !errors.Is(cErr, adapter.ErrInvalidPayload) {
+		t.Fatalf("ClassifyEvent(control char header) = %v, want ErrInvalidPayload", cErr)
+	}
+
+	// L1 & L2: Explicit JSON null config fields, explicit empty mapping paths, and root array index $[0] fail fast.
+	for _, badCfg := range []string{
+		`{"timestamp_header":null}`,
+		`{"mapping":null}`,
+		`{"replay_window_seconds":null}`,
+		`{"replay_window_seconds":60.5}`,
+		`{"mapping":{"external_event_id":""}}`,
+		`{"mapping":{"external_event_id":"$[0]"}}`,
+	} {
+		if vErr := reg.ValidateSource(adapter.ProviderCustomHMAC, json.RawMessage(badCfg)); !errors.Is(vErr, adapter.ErrInvalidSourceConfig) {
+			t.Fatalf("ValidateSource(%s) = %v, want ErrInvalidSourceConfig", badCfg, vErr)
+		}
+	}
+
+	// Signature edge cases: duplicate timestamp_header, positive clock skew, MaxInt64 timestamp, uppercase hex, case-sensitive prefix.
+	defaultCfg, err := customhmac.ParseAndValidateConfig(nil)
+	if err != nil {
+		t.Fatalf("ParseAndValidateConfig(nil) error = %v", err)
+	}
+	tsNow := strconv.FormatInt(now.Unix(), 10)
+	sigNow, err := customhmac.ComputeSignature(defaultCfg, secret, tsNow, signedBody)
+	if err != nil {
+		t.Fatalf("ComputeSignature(sigNow) error = %v", err)
+	}
+	if vErr := a.VerifySignature(t.Context(), adapter.VerifyInput{
+		Headers: http.Header{
+			customhmac.DefaultSignatureHeader: []string{strings.ToUpper(strings.TrimPrefix(sigNow, "sha256="))},
+			customhmac.DefaultTimestampHeader: []string{tsNow},
+		},
+		RawBody:       signedBody,
+		PrimarySecret: secret,
+		ReplayWindow:  5 * time.Minute,
+		Now:           now,
+	}); vErr != nil {
+		t.Fatalf("VerifySignature(uppercase hex) error = %v", vErr)
+	}
+	if vErr := a.VerifySignature(t.Context(), adapter.VerifyInput{
+		Headers: http.Header{
+			customhmac.DefaultSignatureHeader: []string{sigNow},
+			customhmac.DefaultTimestampHeader: []string{tsNow, tsNow},
+		},
+		RawBody:       signedBody,
+		PrimarySecret: secret,
+		ReplayWindow:  5 * time.Minute,
+		Now:           now,
+	}); !errors.Is(vErr, adapter.ErrInvalidSignature) {
+		t.Fatalf("VerifySignature(duplicate timestamp header) = %v, want ErrInvalidSignature", vErr)
+	}
+	for _, futureTS := range []string{strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10), strconv.FormatInt(math.MaxInt64, 10)} {
+		sigFut, fErr := customhmac.ComputeSignature(defaultCfg, secret, futureTS, signedBody)
+		if fErr != nil {
+			t.Fatalf("ComputeSignature(future %s) error = %v", futureTS, fErr)
+		}
+		if vErr := a.VerifySignature(t.Context(), adapter.VerifyInput{
+			Headers: http.Header{
+				customhmac.DefaultSignatureHeader: []string{sigFut},
+				customhmac.DefaultTimestampHeader: []string{futureTS},
+			},
+			RawBody:       signedBody,
+			PrimarySecret: secret,
+			ReplayWindow:  5 * time.Minute,
+			Now:           now,
+		}); !errors.Is(vErr, adapter.ErrTimestampExpired) {
+			t.Fatalf("VerifySignature(future ts %s) = %v, want ErrTimestampExpired", futureTS, vErr)
+		}
+	}
+	prefCfgRaw := json.RawMessage(`{"signature_prefix":"v1=","timestamp_header":""}`)
+	prefCfg, err := customhmac.ParseAndValidateConfig(prefCfgRaw)
+	if err != nil {
+		t.Fatalf("ParseAndValidateConfig(pref) error = %v", err)
+	}
+	v1Sig, err := customhmac.ComputeSignature(prefCfg, secret, "", signedBody)
+	if err != nil {
+		t.Fatalf("ComputeSignature(v1) error = %v", err)
+	}
+	if vErr := a.VerifySignature(t.Context(), adapter.VerifyInput{
+		Headers:       http.Header{customhmac.DefaultSignatureHeader: []string{"V1=" + strings.TrimPrefix(v1Sig, "v1=")}},
+		RawBody:       signedBody,
+		PrimarySecret: secret,
+		SourceConfig:  prefCfgRaw,
+		Now:           now,
+	}); !errors.Is(vErr, adapter.ErrInvalidSignature) {
+		t.Fatalf("VerifySignature(wrong prefix case V1=) = %v, want ErrInvalidSignature", vErr)
+	}
+
+	// JSONPath exact boundary tests: depth=16, index=1024, length=256, Unicode bracket key, double-quoted escapes.
+	depth16 := "$" + strings.Repeat(".a", customhmac.MaxJSONPathDepth)
+	len256 := "$." + strings.Repeat("x", customhmac.MaxJSONPathLength-2)
+	for _, expr := range []string{
+		depth16,
+		len256,
+		"$.items[1024]",
+		"$['montant_€']",
+		`$["a\"b\\c"]`,
+	} {
+		if _, pErr := customhmac.ParseJSONPath(expr); pErr != nil {
+			t.Fatalf("ParseJSONPath(valid boundary %q) error = %v", expr, pErr)
+		}
+	}
+	// Map size bounds (>256 entries in event_type_map, >128 in non_financial_event_types) fail fast.
+	overMap := make(map[string]string, 257)
+	for i := range 257 {
+		overMap[fmt.Sprintf("EV_%d", i)] = "payment.succeeded"
+	}
+	overMapJSON, err := json.Marshal(map[string]any{"mapping": map[string]any{"event_type_map": overMap}})
+	if err != nil {
+		t.Fatalf("json.Marshal(overMap) error = %v", err)
+	}
+	if vErr := reg.ValidateSource(adapter.ProviderCustomHMAC, overMapJSON); !errors.Is(vErr, adapter.ErrInvalidSourceConfig) {
+		t.Fatalf("ValidateSource(event_type_map > 256) = %v, want ErrInvalidSourceConfig", vErr)
+	}
+	overNF := make([]string, 129)
+	for i := range 129 {
+		overNF[i] = fmt.Sprintf("NF_%d", i)
+	}
+	overNFJSON, err := json.Marshal(map[string]any{"mapping": map[string]any{"non_financial_event_types": overNF}})
+	if err != nil {
+		t.Fatalf("json.Marshal(overNF) error = %v", err)
+	}
+	if vErr := reg.ValidateSource(adapter.ProviderCustomHMAC, overNFJSON); !errors.Is(vErr, adapter.ErrInvalidSourceConfig) {
+		t.Fatalf("ValidateSource(non_financial_event_types > 128) = %v, want ErrInvalidSourceConfig", vErr)
+	}
+
+	// Amount boundaries (0, "0", MaxInt64 pass; "-0", "+100", "0100" fail), entry_type_map by providerType,
+	// non_financial_event_types by canonical type, and payment.failed -> EntryAuthorization inference (L5).
+	amtCfg := json.RawMessage(`{
+		"mapping": {
+			"external_event_id": "$.id",
+			"event_type": "$.kind",
+			"external_object_id": "$.tx",
+			"amount_minor": "$.amt",
+			"default_currency": "USD",
+			"default_direction": "credit",
+			"default_status": "failed",
+			"entry_type_map": {"SPECIAL_FEE": "fee"},
+			"non_financial_event_types": ["account.updated"]
+		}
+	}`)
+	for _, validAmt := range []string{`0`, `"0"`, strconv.FormatInt(math.MaxInt64, 10)} {
+		res, aErr := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+			TenantID:          uuid.Must(uuid.NewV7()),
+			Environment:       db.EnvSandbox,
+			SourceID:          uuid.Must(uuid.NewV7()),
+			RawEventID:        uuid.Must(uuid.NewV7()),
+			RawEventCreatedAt: now,
+			RawBody:           []byte(fmt.Sprintf(`{"id":"e_amt","kind":"payment.failed","tx":"tx_1","amt":%s}`, validAmt)),
+			SourceConfig:      amtCfg,
+		})
+		if aErr != nil || len(res.LedgerEntries) != 1 || res.LedgerEntries[0].EntryType != domain.EntryAuthorization {
+			t.Fatalf("Normalize(valid amt %s, payment.failed) = (%+v, %v)", validAmt, res, aErr)
+		}
+	}
+	for _, badAmt := range []string{`"-0"`, `"+100"`, `"0100"`} {
+		if _, aErr := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+			TenantID:          uuid.Must(uuid.NewV7()),
+			Environment:       db.EnvSandbox,
+			SourceID:          uuid.Must(uuid.NewV7()),
+			RawEventID:        uuid.Must(uuid.NewV7()),
+			RawEventCreatedAt: now,
+			RawBody:           []byte(fmt.Sprintf(`{"id":"e_amt_bad","kind":"payment.failed","tx":"tx_1","amt":%s}`, badAmt)),
+			SourceConfig:      amtCfg,
+		}); !errors.Is(aErr, adapter.ErrUnparseablePayload) {
+			t.Fatalf("Normalize(bad amt %s) = %v, want ErrUnparseablePayload", badAmt, aErr)
+		}
+	}
+	// entry_type_map keyed by providerType (without mapping.entry_type JSONPath).
+	feeRes, err := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+		TenantID:          uuid.Must(uuid.NewV7()),
+		Environment:       db.EnvSandbox,
+		SourceID:          uuid.Must(uuid.NewV7()),
+		RawEventID:        uuid.Must(uuid.NewV7()),
+		RawEventCreatedAt: now,
+		RawBody:           []byte(`{"id":"e_fee","kind":"SPECIAL_FEE","tx":"tx_fee","amt":250}`),
+		SourceConfig:      amtCfg,
+	})
+	if err != nil || len(feeRes.LedgerEntries) != 1 || feeRes.LedgerEntries[0].EntryType != domain.EntryFee {
+		t.Fatalf("Normalize(entry_type_map by providerType) = (%+v, %v)", feeRes, err)
+	}
+	// non_financial_event_types matching canonical EventType emits 0 ledger entries.
+	nfCanonRes, err := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+		TenantID:          uuid.Must(uuid.NewV7()),
+		Environment:       db.EnvSandbox,
+		SourceID:          uuid.Must(uuid.NewV7()),
+		RawEventID:        uuid.Must(uuid.NewV7()),
+		RawEventCreatedAt: now,
+		RawBody:           []byte(`{"id":"e_nf","kind":"account.updated"}`),
+		SourceConfig:      amtCfg,
+	})
+	if err != nil || nfCanonRes.Event.EventType != domain.EventAccountUpdated || len(nfCanonRes.LedgerEntries) != 0 {
+		t.Fatalf("Normalize(non_financial canonical type) = (%+v, %v)", nfCanonRes, err)
 	}
 }

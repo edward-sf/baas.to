@@ -84,7 +84,7 @@ func VerifySignature(
 	case ProviderCustomHMAC:
 		cfg, err := customhmac.ParseAndValidateConfig(sourceConfig)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", adapter.ErrInvalidSourceConfig, err)
 		}
 		return customhmac.VerifySignature(cfg, headers, rawBody, primarySecret, secondarySecret, replayWindow, now)
 	default:

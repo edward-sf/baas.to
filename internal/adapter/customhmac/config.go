@@ -32,7 +32,7 @@ const (
 
 	// EncodingHex selects lowercase/uppercase hexadecimal signature encoding.
 	EncodingHex = "hex"
-	// EncodingBase64 selects standard padded base64 signature encoding.
+	// EncodingBase64 selects canonical padded base64 signature encoding.
 	EncodingBase64 = "base64"
 
 	maxHeaderNameBytes       = 128
@@ -44,41 +44,120 @@ const (
 	maxMapKeyBytes           = 128
 )
 
-// RawConfig represents the JSON schema stored in sources.config for provider "custom_hmac".
-type RawConfig struct {
-	SignatureHeader     *string           `json:"signature_header,omitempty"`
-	SignatureAlgorithm  *string           `json:"signature_algorithm,omitempty"`
-	SignatureEncoding   *string           `json:"signature_encoding,omitempty"`
-	SignaturePrefix     *string           `json:"signature_prefix,omitempty"`
-	TimestampHeader     *string           `json:"timestamp_header,omitempty"`
-	TimestampSeparator  *string           `json:"timestamp_separator,omitempty"`
-	ReplayWindowSeconds *int              `json:"replay_window_seconds,omitempty"`
-	EventIDHeader       *string           `json:"event_id_header,omitempty"`
-	EventTypeHeader     *string           `json:"event_type_header,omitempty"`
-	Mapping             *RawMappingConfig `json:"mapping,omitempty"`
+// reservedAuditHeaders mirrors ingest.ScrubHeaders' persisted allowlist so a source
+// configuration can never designate an audit-persisted header as signature_header
+// (preventing raw HMAC signature storage in raw_events.headers).
+var reservedAuditHeaders = []string{
+	"Content-Type",
+	"User-Agent",
+	"X-Webhook-Event-Id",
+	"X-Webhook-Event-Type",
+	"X-Webhook-Timestamp",
+	"Stripe-Webhook-Id",
 }
 
-// RawMappingConfig declares JSONPath field mappings and value translations for normalizing
-// arbitrary JSON webhook payloads into canonical events and ledger entries.
-type RawMappingConfig struct {
-	ExternalEventID        string            `json:"external_event_id,omitempty"`
-	EventType              string            `json:"event_type,omitempty"`
-	ExternalObjectID       string            `json:"external_object_id,omitempty"`
-	OccurredAt             string            `json:"occurred_at,omitempty"`
-	AmountMinor            string            `json:"amount_minor,omitempty"`
-	Currency               string            `json:"currency,omitempty"`
-	Direction              string            `json:"direction,omitempty"`
-	Status                 string            `json:"status,omitempty"`
-	EntryType              string            `json:"entry_type,omitempty"`
-	EventTypeMap           map[string]string `json:"event_type_map,omitempty"`
-	DirectionMap           map[string]string `json:"direction_map,omitempty"`
-	StatusMap              map[string]string `json:"status_map,omitempty"`
-	EntryTypeMap           map[string]string `json:"entry_type_map,omitempty"`
-	DefaultCurrency        string            `json:"default_currency,omitempty"`
-	DefaultDirection       string            `json:"default_direction,omitempty"`
-	DefaultStatus          string            `json:"default_status,omitempty"`
-	DefaultEntryType       string            `json:"default_entry_type,omitempty"`
-	NonFinancialEventTypes []string          `json:"non_financial_event_types,omitempty"`
+// strictString tracks presence vs omission and rejects explicit JSON null values.
+type strictString struct {
+	set bool
+	val string
+}
+
+func (s *strictString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return errors.New("must not be null")
+	}
+	var out string
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return err
+	}
+	s.set = true
+	s.val = out
+	return nil
+}
+
+// strictInt tracks presence vs omission and rejects JSON null, floats, and scientific notation.
+type strictInt struct {
+	set bool
+	val int
+}
+
+func (s *strictInt) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return errors.New("must not be null")
+	}
+	num, err := domain.ParseAmountMinorJSON(json.Number(trimmed))
+	if err != nil {
+		return fmt.Errorf("must be a canonical integer: %w", err)
+	}
+	if num < -1<<31 || num > 1<<31-1 {
+		return errors.New("integer out of range")
+	}
+	s.set = true
+	s.val = int(num)
+	return nil
+}
+
+// strictMapping tracks presence vs omission and rejects explicit JSON null.
+type strictMapping struct {
+	set bool
+	val rawMappingConfig
+}
+
+func (m *strictMapping) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return errors.New("must not be null")
+	}
+	var out rawMappingConfig
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected trailing data")
+	}
+	m.set = true
+	m.val = out
+	return nil
+}
+
+type rawConfig struct {
+	SignatureHeader     strictString  `json:"signature_header"`
+	SignatureAlgorithm  strictString  `json:"signature_algorithm"`
+	SignatureEncoding   strictString  `json:"signature_encoding"`
+	SignaturePrefix     strictString  `json:"signature_prefix"`
+	TimestampHeader     strictString  `json:"timestamp_header"`
+	TimestampSeparator  strictString  `json:"timestamp_separator"`
+	ReplayWindowSeconds strictInt     `json:"replay_window_seconds"`
+	EventIDHeader       strictString  `json:"event_id_header"`
+	EventTypeHeader     strictString  `json:"event_type_header"`
+	Mapping             strictMapping `json:"mapping"`
+}
+
+type rawMappingConfig struct {
+	ExternalEventID        strictString      `json:"external_event_id"`
+	EventType              strictString      `json:"event_type"`
+	ExternalObjectID       strictString      `json:"external_object_id"`
+	OccurredAt             strictString      `json:"occurred_at"`
+	AmountMinor            strictString      `json:"amount_minor"`
+	Currency               strictString      `json:"currency"`
+	Direction              strictString      `json:"direction"`
+	Status                 strictString      `json:"status"`
+	EntryType              strictString      `json:"entry_type"`
+	EventTypeMap           map[string]string `json:"event_type_map"`
+	DirectionMap           map[string]string `json:"direction_map"`
+	StatusMap              map[string]string `json:"status_map"`
+	EntryTypeMap           map[string]string `json:"entry_type_map"`
+	DefaultCurrency        strictString      `json:"default_currency"`
+	DefaultDirection       strictString      `json:"default_direction"`
+	DefaultStatus          strictString      `json:"default_status"`
+	DefaultEntryType       strictString      `json:"default_entry_type"`
+	NonFinancialEventTypes []string          `json:"non_financial_event_types"`
 }
 
 // Config is the validated, compiled runtime configuration for a custom_hmac source.
@@ -144,7 +223,7 @@ func ParseAndValidateConfig(raw []byte) (Config, error) {
 		return Config{}, fmt.Errorf("custom_hmac source config: %w", err)
 	}
 
-	var parsed RawConfig
+	var parsed rawConfig
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	dec.DisallowUnknownFields()
@@ -156,58 +235,57 @@ func ParseAndValidateConfig(raw []byte) (Config, error) {
 		return Config{}, errors.New("custom_hmac source config: unexpected trailing data")
 	}
 
-	if parsed.SignatureHeader != nil {
-		if err := validateHTTPHeaderToken("signature_header", *parsed.SignatureHeader); err != nil {
+	if parsed.SignatureHeader.set {
+		if err := validateHTTPHeaderToken("signature_header", parsed.SignatureHeader.val); err != nil {
 			return Config{}, err
 		}
-		cfg.SignatureHeader = *parsed.SignatureHeader
+		cfg.SignatureHeader = parsed.SignatureHeader.val
 	}
 
-	if parsed.SignatureAlgorithm != nil {
-		switch *parsed.SignatureAlgorithm {
+	if parsed.SignatureAlgorithm.set {
+		switch parsed.SignatureAlgorithm.val {
 		case AlgorithmSHA256, AlgorithmSHA512:
-			cfg.SignatureAlgorithm = *parsed.SignatureAlgorithm
+			cfg.SignatureAlgorithm = parsed.SignatureAlgorithm.val
 		default:
-			return Config{}, fmt.Errorf("signature_algorithm must be %q or %q, got %q", AlgorithmSHA256, AlgorithmSHA512, *parsed.SignatureAlgorithm)
+			return Config{}, fmt.Errorf("signature_algorithm must be %q or %q, got %q", AlgorithmSHA256, AlgorithmSHA512, parsed.SignatureAlgorithm.val)
 		}
 	}
 
-	if parsed.SignatureEncoding != nil {
-		switch *parsed.SignatureEncoding {
+	if parsed.SignatureEncoding.set {
+		switch parsed.SignatureEncoding.val {
 		case EncodingHex, EncodingBase64:
-			cfg.SignatureEncoding = *parsed.SignatureEncoding
+			cfg.SignatureEncoding = parsed.SignatureEncoding.val
 		default:
-			return Config{}, fmt.Errorf("signature_encoding must be %q or %q, got %q", EncodingHex, EncodingBase64, *parsed.SignatureEncoding)
+			return Config{}, fmt.Errorf("signature_encoding must be %q or %q, got %q", EncodingHex, EncodingBase64, parsed.SignatureEncoding.val)
 		}
 	}
 
-	if parsed.SignaturePrefix != nil {
-		prefix := *parsed.SignaturePrefix
-		if err := validateSignaturePrefix(prefix); err != nil {
+	if parsed.SignaturePrefix.set {
+		if err := validateSignaturePrefix(parsed.SignaturePrefix.val); err != nil {
 			return Config{}, err
 		}
-		cfg.SignaturePrefix = prefix
+		cfg.SignaturePrefix = parsed.SignaturePrefix.val
 		cfg.HasExplicitPrefix = true
 	}
 
-	if parsed.TimestampHeader != nil {
-		if *parsed.TimestampHeader == "" {
+	if parsed.TimestampHeader.set {
+		if parsed.TimestampHeader.val == "" {
 			cfg.TimestampHeader = ""
 			cfg.TimestampEnabled = false
 		} else {
-			if err := validateHTTPHeaderToken("timestamp_header", *parsed.TimestampHeader); err != nil {
+			if err := validateHTTPHeaderToken("timestamp_header", parsed.TimestampHeader.val); err != nil {
 				return Config{}, err
 			}
-			cfg.TimestampHeader = *parsed.TimestampHeader
+			cfg.TimestampHeader = parsed.TimestampHeader.val
 			cfg.TimestampEnabled = true
 		}
 	}
 
-	if parsed.TimestampSeparator != nil {
+	if parsed.TimestampSeparator.set {
 		if !cfg.TimestampEnabled {
 			return Config{}, errors.New("timestamp_separator cannot be set when timestamp_header is disabled")
 		}
-		sep := *parsed.TimestampSeparator
+		sep := parsed.TimestampSeparator.val
 		if len(sep) > maxTimestampSepBytes {
 			return Config{}, fmt.Errorf("timestamp_separator exceeds max length %d bytes", maxTimestampSepBytes)
 		}
@@ -217,11 +295,11 @@ func ParseAndValidateConfig(raw []byte) (Config, error) {
 		cfg.TimestampSeparator = sep
 	}
 
-	if parsed.ReplayWindowSeconds != nil {
+	if parsed.ReplayWindowSeconds.set {
 		if !cfg.TimestampEnabled {
 			return Config{}, errors.New("replay_window_seconds cannot be set when timestamp_header is disabled")
 		}
-		secs := *parsed.ReplayWindowSeconds
+		secs := parsed.ReplayWindowSeconds.val
 		if secs <= 0 || secs > maxReplayWindowSeconds {
 			return Config{}, fmt.Errorf("replay_window_seconds must be in 1..%d", maxReplayWindowSeconds)
 		}
@@ -229,24 +307,34 @@ func ParseAndValidateConfig(raw []byte) (Config, error) {
 		cfg.HasCustomReplayWindow = true
 	}
 
-	if parsed.EventIDHeader != nil {
-		if err := validateHTTPHeaderToken("event_id_header", *parsed.EventIDHeader); err != nil {
+	if parsed.EventIDHeader.set {
+		if err := validateHTTPHeaderToken("event_id_header", parsed.EventIDHeader.val); err != nil {
 			return Config{}, err
 		}
-		cfg.EventIDHeader = *parsed.EventIDHeader
+		cfg.EventIDHeader = parsed.EventIDHeader.val
 	}
 
-	if parsed.EventTypeHeader != nil {
-		if err := validateHTTPHeaderToken("event_type_header", *parsed.EventTypeHeader); err != nil {
+	if parsed.EventTypeHeader.set {
+		if err := validateHTTPHeaderToken("event_type_header", parsed.EventTypeHeader.val); err != nil {
 			return Config{}, err
 		}
-		cfg.EventTypeHeader = *parsed.EventTypeHeader
+		cfg.EventTypeHeader = parsed.EventTypeHeader.val
 	}
 
-	if parsed.Mapping != nil {
-		compiled, err := compileMapping(parsed.Mapping)
+	if err := validateHeaderCollisions(cfg); err != nil {
+		return Config{}, err
+	}
+
+	if parsed.Mapping.set {
+		compiled, err := compileMapping(&parsed.Mapping.val)
 		if err != nil {
 			return Config{}, err
+		}
+		if parsed.EventIDHeader.set && !compiled.ExternalEventID.IsZero() {
+			return Config{}, errors.New("event_id_header and mapping.external_event_id cannot both be configured (prefer HMAC-signed mapping.external_event_id)")
+		}
+		if parsed.EventTypeHeader.set && !compiled.EventType.IsZero() {
+			return Config{}, errors.New("event_type_header and mapping.event_type cannot both be configured (prefer HMAC-signed mapping.event_type)")
 		}
 		cfg.Mapping = compiled
 	}
@@ -254,12 +342,30 @@ func ParseAndValidateConfig(raw []byte) (Config, error) {
 	return cfg, nil
 }
 
-func compileMapping(raw *RawMappingConfig) (*CompiledMapping, error) {
+func validateHeaderCollisions(cfg Config) error {
+	for _, reserved := range reservedAuditHeaders {
+		if strings.EqualFold(cfg.SignatureHeader, reserved) {
+			return fmt.Errorf("signature_header %q collides with allowlisted audit header %q", cfg.SignatureHeader, reserved)
+		}
+	}
+	if cfg.TimestampEnabled && strings.EqualFold(cfg.SignatureHeader, cfg.TimestampHeader) {
+		return fmt.Errorf("signature_header %q must not equal timestamp_header", cfg.SignatureHeader)
+	}
+	if strings.EqualFold(cfg.SignatureHeader, cfg.EventIDHeader) {
+		return fmt.Errorf("signature_header %q must not equal event_id_header", cfg.SignatureHeader)
+	}
+	if strings.EqualFold(cfg.SignatureHeader, cfg.EventTypeHeader) {
+		return fmt.Errorf("signature_header %q must not equal event_type_header", cfg.SignatureHeader)
+	}
+	return nil
+}
+
+func compileMapping(raw *rawMappingConfig) (*CompiledMapping, error) {
 	m := &CompiledMapping{}
 
 	pathFields := []struct {
 		name string
-		expr string
+		expr strictString
 		dst  *JSONPath
 	}{
 		{name: "mapping.external_event_id", expr: raw.ExternalEventID, dst: &m.ExternalEventID},
@@ -273,10 +379,10 @@ func compileMapping(raw *RawMappingConfig) (*CompiledMapping, error) {
 		{name: "mapping.entry_type", expr: raw.EntryType, dst: &m.EntryType},
 	}
 	for _, pf := range pathFields {
-		if pf.expr == "" {
+		if !pf.expr.set {
 			continue
 		}
-		parsed, err := ParseJSONPath(pf.expr)
+		parsed, err := ParseJSONPath(pf.expr.val)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", pf.name, err)
 		}
@@ -351,29 +457,29 @@ func compileMapping(raw *RawMappingConfig) (*CompiledMapping, error) {
 		}
 	}
 
-	if raw.DefaultCurrency != "" {
-		cur, err := domain.ParseCurrency(raw.DefaultCurrency)
+	if raw.DefaultCurrency.set {
+		cur, err := domain.ParseCurrency(raw.DefaultCurrency.val)
 		if err != nil {
 			return nil, fmt.Errorf("mapping.default_currency: %w", err)
 		}
 		m.DefaultCurrency = cur
 	}
-	if raw.DefaultDirection != "" {
-		dir := domain.Direction(raw.DefaultDirection)
+	if raw.DefaultDirection.set {
+		dir := domain.Direction(raw.DefaultDirection.val)
 		if err := dir.Validate(); err != nil {
 			return nil, fmt.Errorf("mapping.default_direction: %w", err)
 		}
 		m.DefaultDirection = dir
 	}
-	if raw.DefaultStatus != "" {
-		st := domain.TransactionStatus(raw.DefaultStatus)
+	if raw.DefaultStatus.set {
+		st := domain.TransactionStatus(raw.DefaultStatus.val)
 		if err := st.Validate(); err != nil {
 			return nil, fmt.Errorf("mapping.default_status: %w", err)
 		}
 		m.DefaultStatus = st
 	}
-	if raw.DefaultEntryType != "" {
-		et := domain.EntryType(raw.DefaultEntryType)
+	if raw.DefaultEntryType.set {
+		et := domain.EntryType(raw.DefaultEntryType.val)
 		if err := et.Validate(); err != nil {
 			return nil, fmt.Errorf("mapping.default_entry_type: %w", err)
 		}

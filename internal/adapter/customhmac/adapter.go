@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/edward-sf/baas.to/internal/adapter"
@@ -18,6 +19,21 @@ import (
 
 // Compile-time check that Adapter satisfies adapter.ProviderAdapter.
 var _ adapter.ProviderAdapter = Adapter{}
+
+const (
+	// Unix seconds range: 1970-01-01T00:00:01Z .. 9999-12-31T23:59:59Z.
+	maxUnixSeconds int64 = 253_402_300_799
+	// Unix milliseconds range: 1e12 (2001-09-09T01:46:40Z) .. 9999-12-31T23:59:59.999Z.
+	// Values above maxUnixMillis (e.g. microseconds, nanoseconds, MaxInt64) are rejected
+	// cleanly as ErrUnparseablePayload rather than risking Postgres TIMESTAMPTZ overflow.
+	minUnixMillis int64 = 1_000_000_000_000
+	maxUnixMillis int64 = 253_402_300_799_999
+)
+
+var (
+	minOccurredAt = time.Date(1970, 1, 1, 0, 0, 1, 0, time.UTC)
+	maxOccurredAt = time.Date(9999, 12, 31, 23, 59, 59, 999_999_999, time.UTC)
+)
 
 // EventMetadata holds safe envelope identifiers extracted from a custom_hmac webhook.
 type EventMetadata struct {
@@ -74,9 +90,10 @@ func (Adapter) ExtractEventID(_ context.Context, input adapter.ExtractInput) (st
 	return meta.ExternalEventID, nil
 }
 
-// ExtractEventMetadata extracts and validates external_event_id and provider_event_type
-// using configured headers and declarative JSONPath mappings (falling back to top-level
-// $.id / $.type when no explicit JSONPath mapping is set).
+// ExtractEventMetadata extracts and validates external_event_id and provider_event_type.
+// When mapping.external_event_id or mapping.event_type is configured, extraction reads
+// strictly from the HMAC-signed JSON body path (never from unsigned HTTP headers) to
+// prevent idempotency bypass or event-type spoofing on replayed requests.
 func ExtractEventMetadata(headers http.Header, rawBody, sourceConfig []byte) (EventMetadata, error) {
 	cfg, err := ParseAndValidateConfig(sourceConfig)
 	if err != nil {
@@ -111,24 +128,50 @@ func (Adapter) ClassifyEvent(_ context.Context, input adapter.ClassifyInput) (ad
 		return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidSourceConfig, err)
 	}
 
-	providerType := strings.TrimSpace(input.ProviderEventType)
-	if providerType == "" {
-		hdrType, hdrErr := optionalSingleHeader(input.Headers, cfg.EventTypeHeader)
-		if hdrErr != nil {
-			return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, hdrErr)
-		}
-		providerType = hdrType
+	hasMappedEventType := cfg.Mapping != nil && !cfg.Mapping.EventType.IsZero()
+	hasRawBody := len(bytes.TrimSpace(input.RawBody)) > 0
+
+	providerType, err := sanitizeEventType(input.ProviderEventType)
+	if err != nil {
+		return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
 	}
-	if providerType == "" && len(bytes.TrimSpace(input.RawBody)) > 0 {
+
+	if hasMappedEventType && hasRawBody {
 		doc, decErr := decodeJSONObjectDocument(input.RawBody)
 		if decErr != nil {
 			return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, decErr)
 		}
-		extractedType, typeErr := resolveEventType(cfg, input.Headers, doc)
+		bodyType, typeErr := resolveEventType(cfg, input.Headers, doc)
 		if typeErr != nil {
 			return adapter.EventClassification{}, typeErr
 		}
-		providerType = extractedType
+		if providerType != "" && providerType != bodyType {
+			return adapter.EventClassification{}, fmt.Errorf("%w: provider_event_type %q does not match signed mapping.event_type %q", adapter.ErrInvalidPayload, providerType, bodyType)
+		}
+		providerType = bodyType
+	} else if providerType == "" {
+		if !hasMappedEventType {
+			hdrType, hdrErr := optionalSingleHeader(input.Headers, cfg.EventTypeHeader)
+			if hdrErr != nil {
+				return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, hdrErr)
+			}
+			sanitizedHdr, sanErr := sanitizeEventType(hdrType)
+			if sanErr != nil {
+				return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, sanErr)
+			}
+			providerType = sanitizedHdr
+		}
+		if providerType == "" && hasRawBody {
+			doc, decErr := decodeJSONObjectDocument(input.RawBody)
+			if decErr != nil {
+				return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, decErr)
+			}
+			extractedType, typeErr := resolveEventType(cfg, input.Headers, doc)
+			if typeErr != nil {
+				return adapter.EventClassification{}, typeErr
+			}
+			providerType = extractedType
+		}
 	}
 
 	canonicalType, financial := classifyEvent(cfg, providerType)
@@ -154,26 +197,14 @@ func (Adapter) Normalize(_ context.Context, input adapter.NormalizeInput) (adapt
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: %w", adapter.ErrUnparseablePayload, err)
 	}
 
-	extEventID := input.ExternalEventID
-	if extEventID == "" {
-		extractedID, idErr := resolveEventID(cfg, input.Headers, doc)
-		if idErr != nil {
-			return adapter.NormalizationResult{}, fmt.Errorf("%w: %w", adapter.ErrUnparseablePayload, idErr)
-		}
-		extEventID = extractedID
-	} else if idErr := validateStrictID("external_event_id", extEventID, true); idErr != nil {
-		return adapter.NormalizationResult{}, idErr
+	extEventID, err := resolveNormalizedEventID(cfg, input, doc)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
-	providerType := input.ProviderEventType
-	if providerType == "" {
-		extractedType, typeErr := resolveEventType(cfg, input.Headers, doc)
-		if typeErr != nil {
-			return adapter.NormalizationResult{}, fmt.Errorf("%w: %w", adapter.ErrUnparseablePayload, typeErr)
-		}
-		providerType = extractedType
-	} else if typeErr := validateStrictID("provider_event_type", providerType, false); typeErr != nil {
-		return adapter.NormalizationResult{}, typeErr
+	providerType, err := resolveNormalizedEventType(cfg, input, doc)
+	if err != nil {
+		return adapter.NormalizationResult{}, err
 	}
 
 	occurredAt := input.RawEventCreatedAt.UTC()
@@ -264,6 +295,56 @@ func (Adapter) Normalize(_ context.Context, input adapter.NormalizeInput) (adapt
 		},
 		LedgerEntries: entries,
 	}, nil
+}
+
+func resolveNormalizedEventID(cfg Config, input adapter.NormalizeInput, doc map[string]any) (string, error) {
+	if cfg.Mapping != nil && !cfg.Mapping.ExternalEventID.IsZero() {
+		bodyID, err := resolveEventID(cfg, nil, doc)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", adapter.ErrUnparseablePayload, err)
+		}
+		if input.ExternalEventID != "" && input.ExternalEventID != bodyID {
+			return "", fmt.Errorf("%w: external_event_id %q does not match signed mapping.external_event_id %q", adapter.ErrUnparseablePayload, input.ExternalEventID, bodyID)
+		}
+		return bodyID, nil
+	}
+
+	if input.ExternalEventID != "" {
+		if err := validateStrictID("external_event_id", input.ExternalEventID, true); err != nil {
+			return "", err
+		}
+		return input.ExternalEventID, nil
+	}
+	extractedID, err := resolveEventID(cfg, input.Headers, doc)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", adapter.ErrUnparseablePayload, err)
+	}
+	return extractedID, nil
+}
+
+func resolveNormalizedEventType(cfg Config, input adapter.NormalizeInput, doc map[string]any) (string, error) {
+	if cfg.Mapping != nil && !cfg.Mapping.EventType.IsZero() {
+		bodyType, err := resolveEventType(cfg, nil, doc)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", adapter.ErrUnparseablePayload, err)
+		}
+		if input.ProviderEventType != "" && input.ProviderEventType != bodyType {
+			return "", fmt.Errorf("%w: provider_event_type %q does not match signed mapping.event_type %q", adapter.ErrUnparseablePayload, input.ProviderEventType, bodyType)
+		}
+		return bodyType, nil
+	}
+
+	if input.ProviderEventType != "" {
+		if err := validateStrictID("provider_event_type", input.ProviderEventType, false); err != nil {
+			return "", err
+		}
+		return input.ProviderEventType, nil
+	}
+	extractedType, err := resolveEventType(cfg, input.Headers, doc)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", adapter.ErrUnparseablePayload, err)
+	}
+	return extractedType, nil
 }
 
 func buildFinancialLedgerEntry(
@@ -365,28 +446,33 @@ func classifyEvent(cfg Config, providerType string) (canonicalType domain.EventT
 }
 
 func resolveEventID(cfg Config, headers http.Header, doc map[string]any) (string, error) {
-	hdrID, err := optionalSingleHeader(headers, cfg.EventIDHeader)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
-	}
-	rawID := hdrID
-	if rawID == "" {
-		if cfg.Mapping != nil && !cfg.Mapping.ExternalEventID.IsZero() {
-			val, found := cfg.Mapping.ExternalEventID.Evaluate(doc)
-			if !found {
-				return "", fmt.Errorf("%w: missing external_event_id at %s", adapter.ErrInvalidPayload, cfg.Mapping.ExternalEventID)
+	var rawID string
+	if cfg.Mapping != nil && !cfg.Mapping.ExternalEventID.IsZero() {
+		// Strictly trust the HMAC-signed JSONPath body field; never allow an unsigned
+		// HTTP header to override it and bypass raw_event_dedup idempotency.
+		val, found := cfg.Mapping.ExternalEventID.Evaluate(doc)
+		if !found {
+			return "", fmt.Errorf("%w: missing external_event_id at %s", adapter.ErrInvalidPayload, cfg.Mapping.ExternalEventID)
+		}
+		extracted, sErr := extractScalarString(val)
+		if sErr != nil {
+			return "", fmt.Errorf("%w: external_event_id (%s): %w", adapter.ErrInvalidPayload, cfg.Mapping.ExternalEventID, sErr)
+		}
+		rawID = extracted
+	} else {
+		hdrID, err := optionalSingleHeader(headers, cfg.EventIDHeader)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
+		}
+		rawID = hdrID
+		if rawID == "" {
+			if val, exists := doc["id"]; exists && val != nil {
+				extracted, sErr := extractScalarString(val)
+				if sErr != nil {
+					return "", fmt.Errorf("%w: invalid id field: %w", adapter.ErrInvalidPayload, sErr)
+				}
+				rawID = extracted
 			}
-			extracted, sErr := extractScalarString(val)
-			if sErr != nil {
-				return "", fmt.Errorf("%w: external_event_id (%s): %w", adapter.ErrInvalidPayload, cfg.Mapping.ExternalEventID, sErr)
-			}
-			rawID = extracted
-		} else if val, exists := doc["id"]; exists && val != nil {
-			extracted, sErr := extractScalarString(val)
-			if sErr != nil {
-				return "", fmt.Errorf("%w: invalid id field: %w", adapter.ErrInvalidPayload, sErr)
-			}
-			rawID = extracted
 		}
 	}
 
@@ -399,43 +485,56 @@ func resolveEventID(cfg Config, headers http.Header, doc map[string]any) (string
 	if !isSafePostgresText(rawID) {
 		return "", fmt.Errorf("%w: external event id contains invalid UTF-8 or control characters", adapter.ErrInvalidPayload)
 	}
-	if strings.TrimSpace(rawID) != rawID {
-		return "", fmt.Errorf("%w: external event id must not have leading or trailing whitespace", adapter.ErrInvalidPayload)
-	}
 	return rawID, nil
 }
 
 func resolveEventType(cfg Config, headers http.Header, doc map[string]any) (string, error) {
-	hdrType, err := optionalSingleHeader(headers, cfg.EventTypeHeader)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
-	}
-	rawType := hdrType
-	if rawType == "" {
-		if cfg.Mapping != nil && !cfg.Mapping.EventType.IsZero() {
-			if val, found := cfg.Mapping.EventType.Evaluate(doc); found {
-				extracted, sErr := extractScalarString(val)
-				if sErr != nil {
-					return "", fmt.Errorf("%w: event_type (%s): %w", adapter.ErrInvalidPayload, cfg.Mapping.EventType, sErr)
-				}
-				rawType = extracted
-			}
-		} else if val, exists := doc["type"]; exists && val != nil {
+	var rawType string
+	if cfg.Mapping != nil && !cfg.Mapping.EventType.IsZero() {
+		// Strictly trust the HMAC-signed JSONPath body field; never allow an unsigned
+		// HTTP header to spoof non_financial_event_types or event classification.
+		if val, found := cfg.Mapping.EventType.Evaluate(doc); found {
 			extracted, sErr := extractScalarString(val)
 			if sErr != nil {
-				return "", fmt.Errorf("%w: invalid type field: %w", adapter.ErrInvalidPayload, sErr)
+				return "", fmt.Errorf("%w: event_type (%s): %w", adapter.ErrInvalidPayload, cfg.Mapping.EventType, sErr)
 			}
 			rawType = extracted
 		}
+	} else {
+		hdrType, err := optionalSingleHeader(headers, cfg.EventTypeHeader)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
+		}
+		rawType = hdrType
+		if rawType == "" {
+			if val, exists := doc["type"]; exists && val != nil {
+				extracted, sErr := extractScalarString(val)
+				if sErr != nil {
+					return "", fmt.Errorf("%w: invalid type field: %w", adapter.ErrInvalidPayload, sErr)
+				}
+				rawType = extracted
+			}
+		}
 	}
 
-	if rawType == "" {
+	sanitized, err := sanitizeEventType(rawType)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
+	}
+	return sanitized, nil
+}
+
+func sanitizeEventType(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return "", nil
 	}
-	if !isSafePostgresText(rawType) {
-		return "", fmt.Errorf("%w: event type contains invalid UTF-8 or control characters", adapter.ErrInvalidPayload)
+	if !isSafePostgresText(trimmed) {
+		return "", errors.New("event type contains invalid UTF-8 or control characters")
 	}
-	return truncateUTF8(rawType, domain.MaxExternalIDLength), nil
+	truncated := truncateUTF8(trimmed, domain.MaxExternalIDLength)
+	// Strip any trailing whitespace exposed when truncation lands right after a space.
+	return strings.TrimRightFunc(truncated, unicode.IsSpace), nil
 }
 
 func resolveCurrency(m *CompiledMapping, doc map[string]any) (domain.Currency, error) {
@@ -551,7 +650,11 @@ func resolveEntryType(
 func inferEntryType(canonicalType domain.EventType, status domain.TransactionStatus) domain.EntryType {
 	ct := string(canonicalType)
 	switch {
-	case canonicalType == domain.EventPaymentAuthorized:
+	case canonicalType == domain.EventPaymentAuthorized,
+		canonicalType == domain.EventPaymentProcessing,
+		canonicalType == domain.EventPaymentRequiresAction,
+		canonicalType == domain.EventPaymentFailed,
+		canonicalType == domain.EventPaymentCanceled:
 		return domain.EntryAuthorization
 	case canonicalType == domain.EventPaymentCaptured:
 		return domain.EntryCapture
@@ -565,7 +668,7 @@ func inferEntryType(canonicalType domain.EventType, status domain.TransactionSta
 		return domain.EntryTransfer
 	case strings.HasPrefix(ct, "fee."):
 		return domain.EntryFee
-	case status == domain.StatusAuthorized:
+	case status == domain.StatusAuthorized, status == domain.StatusPending:
 		return domain.EntryAuthorization
 	case status == domain.StatusCaptured:
 		return domain.EntryCapture
@@ -604,30 +707,36 @@ func parseOccurredAtValue(val any) (time.Time, error) {
 			return time.Time{}, errors.New("empty timestamp string")
 		}
 		if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-			return parsed.UTC(), nil
+			utc := parsed.UTC()
+			if utc.IsZero() || utc.Before(minOccurredAt) || utc.After(maxOccurredAt) {
+				return time.Time{}, fmt.Errorf("timestamp %q outside supported range (1970..9999 UTC)", trimmed)
+			}
+			return utc, nil
 		}
-		if unixVal, err := strconv.ParseInt(trimmed, 10, 64); err == nil && unixVal > 0 {
-			return unixToTime(unixVal), nil
+		if unixVal, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+			return unixToTime(unixVal)
 		}
 		return time.Time{}, fmt.Errorf("invalid timestamp %q", trimmed)
 	case json.Number:
 		unixVal, err := domain.ParseAmountMinorJSON(v)
-		if err != nil || unixVal <= 0 {
+		if err != nil {
 			return time.Time{}, fmt.Errorf("invalid numeric timestamp %q", v.String())
 		}
-		return unixToTime(unixVal), nil
+		return unixToTime(unixVal)
 	default:
 		return time.Time{}, fmt.Errorf("expected timestamp string or integer, got %T", val)
 	}
 }
 
-func unixToTime(v int64) time.Time {
-	// Treat values >= 1e12 as Unix milliseconds; smaller positive values as Unix seconds.
-	const millisThreshold = 1_000_000_000_000
-	if v >= millisThreshold {
-		return time.UnixMilli(v).UTC()
+func unixToTime(v int64) (time.Time, error) {
+	switch {
+	case v >= 1 && v <= maxUnixSeconds:
+		return time.Unix(v, 0).UTC(), nil
+	case v >= minUnixMillis && v <= maxUnixMillis:
+		return time.UnixMilli(v).UTC(), nil
+	default:
+		return time.Time{}, fmt.Errorf("unix timestamp %d outside supported seconds/milliseconds range (1970..9999 UTC)", v)
 	}
-	return time.Unix(v, 0).UTC()
 }
 
 func extractScalarString(val any) (string, error) {
@@ -635,15 +744,34 @@ func extractScalarString(val any) (string, error) {
 	case string:
 		return strings.TrimSpace(v), nil
 	case json.Number:
-		// Preserve exact integer digits (even > 2^53) without float64 coercion,
-		// while rejecting fractional/scientific numbers as identifiers.
-		if _, err := domain.ParseAmountMinorJSON(v); err != nil {
-			return "", fmt.Errorf("numeric identifier must be a canonical integer: %w", err)
+		// Preserve exact non-negative integer digits (including > 2^53 and uint64 snowflake IDs)
+		// without float64 coercion, while rejecting fractional, negative, or scientific numbers.
+		s := v.String()
+		if !isCanonicalNonNegativeIntString(s) {
+			return "", fmt.Errorf("numeric identifier %q must be a canonical non-negative integer", s)
 		}
-		return v.String(), nil
+		return s, nil
 	default:
 		return "", fmt.Errorf("expected string or integer scalar, got %T", val)
 	}
+}
+
+func isCanonicalNonNegativeIntString(s string) bool {
+	if s == "" || len(s) > domain.MaxExternalIDLength {
+		return false
+	}
+	if s == "0" {
+		return true
+	}
+	if s[0] < '1' || s[0] > '9' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func optionalSingleHeader(headers http.Header, name string) (string, error) {
