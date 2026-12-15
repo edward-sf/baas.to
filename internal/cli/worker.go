@@ -14,6 +14,8 @@ import (
 
 	"github.com/edward-sf/baas.to/internal/buildinfo"
 	"github.com/edward-sf/baas.to/internal/db"
+	"github.com/edward-sf/baas.to/internal/ingest"
+	"github.com/edward-sf/baas.to/internal/ledger"
 	"github.com/edward-sf/baas.to/internal/queue"
 )
 
@@ -75,9 +77,17 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 			}
 			defer pool.Close()
 
+			registry, err := ingest.NewBuiltinRegistry()
+			if err != nil {
+				return fmt.Errorf("init adapter registry: %w", err)
+			}
+
 			softStopTimeout, hardBudget := computeWorkerShutdownBudgets(cfg.ShutdownTimeout)
 
-			workers := queue.NewDefaultWorkersWithLogger(logger)
+			var normalizer *ledger.Normalizer
+			workers := queue.NewWorkers(logger, func(jobCtx context.Context, args queue.NormalizeRawEventArgs) error {
+				return normalizer.NormalizeRawEvent(jobCtx, args)
+			})
 			client, err := queue.NewWorkerClient(pool, workers, queue.Config{
 				Schema:          cfg.RiverSchema,
 				Logger:          logger,
@@ -86,6 +96,10 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 			})
 			if err != nil {
 				return fmt.Errorf("init river worker client: %w", err)
+			}
+			normalizer, err = ledger.NewNormalizer(pool, registry, client, nil)
+			if err != nil {
+				return fmt.Errorf("init ledger normalizer: %w", err)
 			}
 
 			logger.Info("starting baas worker",

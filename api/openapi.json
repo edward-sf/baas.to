@@ -1,6 +1,257 @@
 {
   "components": {
     "schemas": {
+      "CanonicalEventRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CanonicalEventRecord.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "description": "UTC timestamp when the canonical event was persisted.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "data": {
+            "description": "Sanitized canonical event payload JSON object."
+          },
+          "environment": {
+            "description": "Execution environment (sandbox or live).",
+            "enum": [
+              "sandbox",
+              "live"
+            ],
+            "type": "string"
+          },
+          "event_type": {
+            "description": "Normalized canonical event type (e.g. payment.succeeded).",
+            "type": "string"
+          },
+          "external_event_id": {
+            "description": "Provider idempotency event identifier.",
+            "type": "string"
+          },
+          "external_object_id": {
+            "description": "Provider object identifier correlating lifecycle events.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Unique UUIDv7 identifier of the canonical event.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "metadata": {
+            "description": "Structured non-PII metadata JSON object."
+          },
+          "occurred_at": {
+            "description": "UTC timestamp when the financial event occurred.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Webhook provider slug (e.g. stripe, custom_hmac).",
+            "type": "string"
+          },
+          "provider_event_type": {
+            "description": "Original provider-specific event type string.",
+            "type": "string"
+          },
+          "raw_event_created_at": {
+            "description": "Timestamp partition key of the originating raw_events row.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "raw_event_id": {
+            "description": "Originating immutable raw_events UUIDv7.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "source_id": {
+            "description": "Source UUID that ingested the raw webhook.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant_id": {
+            "description": "Owning tenant UUID.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "environment",
+          "source_id",
+          "raw_event_id",
+          "raw_event_created_at",
+          "provider",
+          "provider_event_type",
+          "external_event_id",
+          "event_type",
+          "occurred_at",
+          "data",
+          "metadata",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "EntryPage": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/EntryPage.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "data": {
+            "description": "Page of immutable ledger entries ordered by occurred_at DESC, id DESC.",
+            "items": {
+              "$ref": "#/components/schemas/EntryRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_more": {
+            "description": "True when additional ledger entries exist beyond this page.",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "description": "Opaque cursor token to fetch the next page when has_more is true.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "EntryRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_minor": {
+            "description": "Exact monetary amount in integer minor currency units (no floats).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "canonical_event_id": {
+            "description": "Canonical event UUID that produced this entry.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "UTC timestamp when the ledger entry was persisted.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "currency": {
+            "description": "Uppercase ISO-4217 3-letter currency code.",
+            "maxLength": 3,
+            "minLength": 3,
+            "type": "string"
+          },
+          "direction": {
+            "description": "Money movement direction (credit or debit).",
+            "enum": [
+              "credit",
+              "debit"
+            ],
+            "type": "string"
+          },
+          "entry_type": {
+            "description": "Financial movement category.",
+            "enum": [
+              "authorization",
+              "capture",
+              "settlement",
+              "refund",
+              "dispute",
+              "fee",
+              "payout",
+              "transfer"
+            ],
+            "type": "string"
+          },
+          "environment": {
+            "description": "Execution environment (sandbox or live).",
+            "enum": [
+              "sandbox",
+              "live"
+            ],
+            "type": "string"
+          },
+          "external_object_id": {
+            "description": "Provider object identifier correlated into transactions.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Unique UUIDv7 identifier of the immutable ledger entry.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "metadata": {
+            "description": "Structured non-PII metadata JSON object."
+          },
+          "occurred_at": {
+            "description": "UTC timestamp when the financial movement occurred.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "source_id": {
+            "description": "Source UUID that emitted the ledger entry.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "description": "Transaction lifecycle status recorded by this entry.",
+            "enum": [
+              "pending",
+              "authorized",
+              "captured",
+              "settled",
+              "failed",
+              "canceled",
+              "reversed"
+            ],
+            "type": "string"
+          },
+          "tenant_id": {
+            "description": "Owning tenant UUID.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "environment",
+          "source_id",
+          "canonical_event_id",
+          "external_object_id",
+          "entry_type",
+          "direction",
+          "amount_minor",
+          "currency",
+          "status",
+          "occurred_at",
+          "metadata",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -80,6 +331,43 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "EventPage": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/EventPage.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "data": {
+            "description": "Page of canonical events ordered by occurred_at DESC, id DESC.",
+            "items": {
+              "$ref": "#/components/schemas/CanonicalEventRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_more": {
+            "description": "True when additional matching records exist beyond this page.",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "description": "Opaque cursor token to fetch the next page when has_more is true.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "has_more"
+        ],
         "type": "object"
       },
       "HealthOutputBody": {
@@ -173,13 +461,197 @@
           "status"
         ],
         "type": "object"
+      },
+      "TransactionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TransactionPage.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "data": {
+            "description": "Page of projected transactions ordered by last_occurred_at DESC, id DESC.",
+            "items": {
+              "$ref": "#/components/schemas/TransactionRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_more": {
+            "description": "True when additional matching records exist beyond this page.",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "description": "Opaque cursor token to fetch the next page when has_more is true.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "TransactionRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TransactionRecord.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "amount_minor": {
+            "description": "Exact principal amount in integer minor currency units.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created_at": {
+            "description": "UTC timestamp when the transaction projection row was created.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "currency": {
+            "description": "Uppercase ISO-4217 3-letter currency code.",
+            "maxLength": 3,
+            "minLength": 3,
+            "type": "string"
+          },
+          "direction": {
+            "description": "Primary money movement direction (credit or debit).",
+            "enum": [
+              "credit",
+              "debit"
+            ],
+            "type": "string"
+          },
+          "disputed_amount_minor": {
+            "description": "Cumulative net disputed amount in integer minor currency units.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "environment": {
+            "description": "Execution environment (sandbox or live).",
+            "enum": [
+              "sandbox",
+              "live"
+            ],
+            "type": "string"
+          },
+          "external_object_id": {
+            "description": "Provider object identifier uniquely identifying this transaction per source.",
+            "type": "string"
+          },
+          "first_occurred_at": {
+            "description": "Earliest observed event timestamp for this transaction.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "description": "Unique UUIDv7 identifier of the projected transaction.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_canonical_event_id": {
+            "description": "Most recent canonical event UUID applied to this projection.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_occurred_at": {
+            "description": "Latest observed event timestamp for this transaction.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "metadata": {
+            "description": "Structured non-PII metadata JSON object."
+          },
+          "provider": {
+            "description": "Webhook provider slug (e.g. stripe, custom_hmac).",
+            "type": "string"
+          },
+          "refunded_amount_minor": {
+            "description": "Cumulative refunded or reversed amount in integer minor currency units.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source_id": {
+            "description": "Source UUID owning this transaction.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "description": "Monotonic projected transaction lifecycle status.",
+            "enum": [
+              "pending",
+              "authorized",
+              "captured",
+              "settled",
+              "failed",
+              "canceled",
+              "reversed"
+            ],
+            "type": "string"
+          },
+          "tenant_id": {
+            "description": "Owning tenant UUID.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "UTC timestamp when the transaction projection row was last updated.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "environment",
+          "source_id",
+          "provider",
+          "external_object_id",
+          "direction",
+          "amount_minor",
+          "currency",
+          "status",
+          "refunded_amount_minor",
+          "disputed_amount_minor",
+          "last_canonical_event_id",
+          "first_occurred_at",
+          "last_occurred_at",
+          "metadata",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "bearerFormat": "opaque",
+        "description": "Tenant- and environment-scoped API key (baas_live_... or baas_test_...) with `read` or `admin` scope.",
+        "scheme": "bearer",
+        "type": "http"
       }
     }
   },
   "info": {
     "description": "Open-source financial webhook hub with zero-drop Postgres ingestion, canonical ledger recording, and SSRF-safe fan-out routing.",
     "title": "baas.to API",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -254,6 +726,281 @@
         "summary": "Readiness probe",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "description": "Returns a cursor-paginated list of immutable normalized canonical events scoped to the authenticated tenant and environment.",
+        "operationId": "list-events",
+        "parameters": [
+          {
+            "description": "Filter by webhook provider slug (e.g. stripe, custom_hmac).",
+            "explode": false,
+            "in": "query",
+            "name": "provider",
+            "schema": {
+              "description": "Filter by webhook provider slug (e.g. stripe, custom_hmac).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by canonical event type (e.g. payment.succeeded).",
+            "explode": false,
+            "in": "query",
+            "name": "event_type",
+            "schema": {
+              "description": "Filter by canonical event type (e.g. payment.succeeded).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by correlated provider object identifier.",
+            "explode": false,
+            "in": "query",
+            "name": "external_object_id",
+            "schema": {
+              "description": "Filter by correlated provider object identifier.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive RFC3339 lower bound on occurred_at.",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "Inclusive RFC3339 lower bound on occurred_at.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive RFC3339 upper bound on occurred_at.",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "Inclusive RFC3339 upper bound on occurred_at.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque pagination cursor returned by a previous response.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque pagination cursor returned by a previous response.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of events to return (1..100).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum number of events to return (1..100).",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List canonical financial events",
+        "tags": [
+          "events"
+        ]
+      }
+    },
+    "/v1/events/{id}": {
+      "get": {
+        "description": "Fetches a single immutable normalized canonical event scoped to the authenticated tenant and environment.",
+        "operationId": "get-event",
+        "parameters": [
+          {
+            "description": "Canonical event UUIDv7 identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Canonical event UUIDv7 identifier.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanonicalEventRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Get a canonical event by ID",
+        "tags": [
+          "events"
         ]
       }
     },
@@ -411,6 +1158,436 @@
         "summary": "Ingest provider webhook",
         "tags": [
           "ingestion"
+        ]
+      }
+    },
+    "/v1/transactions": {
+      "get": {
+        "description": "Returns a cursor-paginated list of materialized transaction state projections with exact int64 minor-unit totals.",
+        "operationId": "list-transactions",
+        "parameters": [
+          {
+            "description": "Filter by webhook provider slug (e.g. stripe, custom_hmac).",
+            "explode": false,
+            "in": "query",
+            "name": "provider",
+            "schema": {
+              "description": "Filter by webhook provider slug (e.g. stripe, custom_hmac).",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by projected transaction status.",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Filter by projected transaction status.",
+              "enum": [
+                "pending",
+                "authorized",
+                "captured",
+                "settled",
+                "failed",
+                "canceled",
+                "reversed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by ISO-4217 3-letter currency code (e.g. USD, EUR, JPY).",
+            "explode": false,
+            "in": "query",
+            "name": "currency",
+            "schema": {
+              "description": "Filter by ISO-4217 3-letter currency code (e.g. USD, EUR, JPY).",
+              "maxLength": 3,
+              "minLength": 3,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by provider object identifier.",
+            "explode": false,
+            "in": "query",
+            "name": "external_object_id",
+            "schema": {
+              "description": "Filter by provider object identifier.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive RFC3339 lower bound on last_occurred_at.",
+            "explode": false,
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "description": "Inclusive RFC3339 lower bound on last_occurred_at.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive RFC3339 upper bound on last_occurred_at.",
+            "explode": false,
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "description": "Inclusive RFC3339 upper bound on last_occurred_at.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque pagination cursor returned by a previous response.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque pagination cursor returned by a previous response.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of transactions to return (1..100).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum number of transactions to return (1..100).",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List projected financial transactions",
+        "tags": [
+          "transactions"
+        ]
+      }
+    },
+    "/v1/transactions/{id}": {
+      "get": {
+        "description": "Fetches the current monotonic state projection of a single transaction scoped to the authenticated tenant and environment.",
+        "operationId": "get-transaction",
+        "parameters": [
+          {
+            "description": "Transaction UUIDv7 identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Transaction UUIDv7 identifier.",
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Get a projected transaction by ID",
+        "tags": [
+          "transactions"
+        ]
+      }
+    },
+    "/v1/transactions/{id}/entries": {
+      "get": {
+        "description": "Returns a cursor-paginated audit trail of append-only ledger entries belonging to a projected transaction.",
+        "operationId": "list-transaction-entries",
+        "parameters": [
+          {
+            "description": "Transaction UUIDv7 identifier.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Transaction UUIDv7 identifier.",
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque pagination cursor returned by a previous response.",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque pagination cursor returned by a previous response.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of ledger entries to return (1..100).",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "description": "Maximum number of ledger entries to return (1..100).",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntryPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List immutable ledger entries for a transaction",
+        "tags": [
+          "transactions"
         ]
       }
     }

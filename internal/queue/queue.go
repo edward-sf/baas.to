@@ -53,9 +53,18 @@ func NewDefaultWorkers() *river.Workers {
 // NewDefaultWorkersWithLogger builds a River Workers bundle pre-populated with baseline
 // system and ingestion workers wired to the provided slog.Logger.
 func NewDefaultWorkersWithLogger(logger *slog.Logger) *river.Workers {
+	return NewWorkers(logger, nil)
+}
+
+// NewWorkers builds a River Workers bundle with the given slog.Logger and optional
+// raw-event normalization handler.
+func NewWorkers(logger *slog.Logger, normalizeHandler func(ctx context.Context, args NormalizeRawEventArgs) error) *river.Workers {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, NoopWorker{})
-	river.AddWorker(workers, NormalizeRawEventWorker{Logger: logger})
+	river.AddWorker(workers, NormalizeRawEventWorker{
+		Logger:  logger,
+		Handler: normalizeHandler,
+	})
 	return workers
 }
 
