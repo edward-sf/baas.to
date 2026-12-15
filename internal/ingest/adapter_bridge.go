@@ -2,38 +2,34 @@ package ingest
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/edward-sf/baas.to/internal/adapter"
+	"github.com/edward-sf/baas.to/internal/adapter/customhmac"
 	"github.com/edward-sf/baas.to/internal/adapter/stripe"
 	"github.com/edward-sf/baas.to/internal/db"
 	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
-	"github.com/edward-sf/baas.to/internal/domain"
 )
 
 const (
 	maxSourceReplayWindowSeconds = 86400
 	maxSourceNameBytes           = 255
-	maxCustomHeaderNameBytes     = 128
 )
 
 // NewBuiltinRegistry builds a thread-safe adapter.Registry pre-populated with built-in
-// adapters for "stripe" (full Payments/Connect/Treasury normalizer) and "custom_hmac".
-// Phase 2 issue #9 replaces the baseline custom_hmac Normalize stub with declarative JSONPath normalization.
+// adapters for "stripe" (Payments/Connect/Treasury) and "custom_hmac" (configurable
+// HMAC-SHA256/SHA512 + declarative JSONPath normalization).
 func NewBuiltinRegistry() (*adapter.Registry, error) {
 	reg := adapter.NewRegistry()
 	if err := reg.Register(stripe.New()); err != nil {
 		return nil, fmt.Errorf("register stripe adapter: %w", err)
 	}
-	if err := reg.Register(baselineCustomHMACAdapter{}); err != nil {
+	if err := reg.Register(customhmac.New()); err != nil {
 		return nil, fmt.Errorf("register custom_hmac adapter: %w", err)
 	}
 	return reg, nil
@@ -107,114 +103,6 @@ func validateSourceName(name string) error {
 	for i := range len(name) {
 		if name[i] < 0x20 || name[i] == 0x7f {
 			return errors.New("source name must not contain control characters")
-		}
-	}
-	return nil
-}
-
-type baselineCustomHMACAdapter struct{}
-
-func (baselineCustomHMACAdapter) Provider() string {
-	return adapter.ProviderCustomHMAC
-}
-
-type strictCustomHMACConfig struct {
-	SignatureHeader *string `json:"signature_header"`
-	TimestampHeader *string `json:"timestamp_header"`
-	EventIDHeader   *string `json:"event_id_header"`
-	EventTypeHeader *string `json:"event_type_header"`
-}
-
-func (baselineCustomHMACAdapter) ValidateConfig(sourceConfig json.RawMessage) error {
-	trimmed := bytes.TrimSpace(sourceConfig)
-	if len(trimmed) == 0 {
-		return nil
-	}
-	if err := domain.ValidateJSONBObject(trimmed); err != nil {
-		return fmt.Errorf("custom_hmac source config: %w", err)
-	}
-
-	var parsed strictCustomHMACConfig
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&parsed); err != nil {
-		return fmt.Errorf("custom_hmac source config: %w", err)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return errors.New("custom_hmac source config: unexpected trailing data")
-	}
-
-	for _, hdr := range []struct {
-		name  string
-		value *string
-	}{
-		{name: "signature_header", value: parsed.SignatureHeader},
-		{name: "timestamp_header", value: parsed.TimestampHeader},
-		{name: "event_id_header", value: parsed.EventIDHeader},
-		{name: "event_type_header", value: parsed.EventTypeHeader},
-	} {
-		if hdr.value == nil {
-			continue
-		}
-		if err := validateHTTPHeaderToken(hdr.name, *hdr.value); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (baselineCustomHMACAdapter) VerifySignature(_ context.Context, input adapter.VerifyInput) error {
-	return VerifySignature(
-		ProviderCustomHMAC,
-		input.Headers,
-		input.RawBody,
-		input.PrimarySecret,
-		input.SecondarySecret,
-		input.ReplayWindow,
-		input.SourceConfig,
-		input.Now,
-	)
-}
-
-func (baselineCustomHMACAdapter) ExtractEventID(_ context.Context, input adapter.ExtractInput) (string, error) {
-	meta, err := ExtractEventMetadata(ProviderCustomHMAC, input.Headers, input.RawBody, input.SourceConfig)
-	if err != nil {
-		return "", err
-	}
-	return meta.ExternalEventID, nil
-}
-
-func (baselineCustomHMACAdapter) ClassifyEvent(_ context.Context, input adapter.ClassifyInput) (adapter.EventClassification, error) {
-	providerType := strings.TrimSpace(input.ProviderEventType)
-	if providerType == "" {
-		meta, err := ExtractEventMetadata(ProviderCustomHMAC, input.Headers, input.RawBody, input.SourceConfig)
-		if err != nil {
-			return adapter.EventClassification{}, err
-		}
-		providerType = meta.ProviderEventType
-	}
-	return adapter.EventClassification{
-		ProviderEventType: providerType,
-		CanonicalType:     domain.EventUnclassified,
-		Financial:         false,
-	}, nil
-}
-
-func (baselineCustomHMACAdapter) Normalize(_ context.Context, _ adapter.NormalizeInput) (adapter.NormalizationResult, error) {
-	return adapter.NormalizationResult{}, fmt.Errorf("custom_hmac normalize: %w", adapter.ErrNotImplemented)
-}
-
-func validateHTTPHeaderToken(field, name string) error {
-	if name == "" || len(name) > maxCustomHeaderNameBytes {
-		return fmt.Errorf("%s must be 1..%d bytes", field, maxCustomHeaderNameBytes)
-	}
-	for i := range len(name) {
-		c := name[i]
-		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-		if !isAlphaNum && c != '-' && c != '_' {
-			return fmt.Errorf("%s contains invalid header character %q", field, c)
 		}
 	}
 	return nil
