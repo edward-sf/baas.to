@@ -77,6 +77,9 @@ func ValidateSourceCreate(reg *adapter.Registry, params *sqlcgen.CreateSourcePar
 	if hasSecondarySecret != hasSecondaryVersion {
 		return errors.New("secondary_secret_ciphertext and secondary_key_version must both be set or both be unset")
 	}
+	if !hasSecondarySecret {
+		params.SecondarySecretCiphertext = nil
+	}
 	if hasSecondaryVersion && *params.SecondaryKeyVersion <= 0 {
 		return errors.New("secondary_key_version must be positive")
 	}

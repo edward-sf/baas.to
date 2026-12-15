@@ -45,6 +45,9 @@ func (r *Registry) Register(a ProviderAdapter) error {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.adapters == nil {
+		r.adapters = make(map[string]ProviderAdapter)
+	}
 	if _, exists := r.adapters[slug]; exists {
 		return fmt.Errorf("%w: %q", ErrDuplicateProvider, slug)
 	}

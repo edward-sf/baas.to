@@ -143,10 +143,19 @@ func (n NormalizeInput) LogValue() slog.Value {
 }
 
 // NormalizationResult is returned by ProviderAdapter.Normalize and contains one
-// domain event plus zero or more immutable financial ledger entries.
+// canonical event plus zero or more immutable financial ledger entries.
 type NormalizationResult struct {
 	Event         domain.CanonicalEvent
 	LedgerEntries []domain.LedgerEntry
+}
+
+// LogValue implements slog.LogValuer so logging a NormalizationResult never bypasses
+// nested CanonicalEvent/LedgerEntry redaction via encoding/json fallback.
+func (r NormalizationResult) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Any("event", r.Event),
+		slog.Int("ledger_entry_count", len(r.LedgerEntries)),
+	)
 }
 
 // ProviderAdapter is the uniform Go extension contract implemented by all built-in

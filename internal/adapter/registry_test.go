@@ -101,6 +101,16 @@ func TestInputStructsRedactSecretsAndPayloadsInLogs(t *testing.T) {
 		Headers:           hdr,
 		RawBody:           rawBody,
 	}))
+	logger.Info("result", slog.Any("res", NormalizationResult{
+		Event: domain.CanonicalEvent{
+			ExternalEventID: "evt_1",
+			Data:            json.RawMessage(`{"pii":"synthetic_result_data_secret"}`),
+			Metadata:        json.RawMessage(`{"meta":"synthetic_result_meta_secret"}`),
+		},
+		LedgerEntries: []domain.LedgerEntry{
+			{Metadata: json.RawMessage(`{"ledger_meta":"synthetic_ledger_meta_secret"}`)},
+		},
+	}))
 
 	logged := buf.String()
 	for _, sensitive := range []string{
@@ -108,10 +118,25 @@ func TestInputStructsRedactSecretsAndPayloadsInLogs(t *testing.T) {
 		"synthetic_secondary_secret",
 		"synthetic_sig_secret",
 		"synthetic_sensitive_body",
+		"synthetic_result_data_secret",
+		"synthetic_result_meta_secret",
+		"synthetic_ledger_meta_secret",
 	} {
 		if strings.Contains(logged, sensitive) {
 			t.Fatalf("structured log leaked sensitive token %q: %s", sensitive, logged)
 		}
+	}
+}
+
+func TestRegistryZeroValueSafe(t *testing.T) {
+	t.Parallel()
+
+	var reg Registry
+	if err := reg.Register(stubAdapter{slug: ProviderStripe}); err != nil {
+		t.Fatalf("zero-value Registry.Register() error = %v", err)
+	}
+	if !reg.Has(ProviderStripe) {
+		t.Fatal("zero-value Registry missing registered adapter")
 	}
 }
 

@@ -30,22 +30,26 @@ func TestBuiltinRegistryAndSourceCreateValidation(t *testing.T) {
 	}
 
 	validStripeParams := sqlcgen.CreateSourceParams{
-		ID:                      uuid.Must(uuid.NewV7()),
-		TenantID:                uuid.Must(uuid.NewV7()),
-		Environment:             string(db.EnvLive),
-		Name:                    "Stripe Live",
-		Provider:                adapter.ProviderStripe,
-		Status:                  "active",
-		SigningSecretCiphertext: []byte("synthetic_ciphertext_bytes"),
-		KeyVersion:              1,
-		ReplayWindowSeconds:     300,
-		Config:                  nil, // Empty config must be normalized in-place to `{}`.
+		ID:                        uuid.Must(uuid.NewV7()),
+		TenantID:                  uuid.Must(uuid.NewV7()),
+		Environment:               string(db.EnvLive),
+		Name:                      "Stripe Live",
+		Provider:                  adapter.ProviderStripe,
+		Status:                    "active",
+		SigningSecretCiphertext:   []byte("synthetic_ciphertext_bytes"),
+		KeyVersion:                1,
+		SecondarySecretCiphertext: []byte{}, // Empty non-nil slice must normalize to nil for Postgres NULL.
+		ReplayWindowSeconds:       300,
+		Config:                    nil, // Empty config must be normalized in-place to `{}`.
 	}
 	if err := ValidateSourceCreate(reg, &validStripeParams); err != nil {
 		t.Fatalf("ValidateSourceCreate(valid stripe) error = %v", err)
 	}
 	if string(validStripeParams.Config) != "{}" {
 		t.Fatalf("normalized Config = %q, want {}", string(validStripeParams.Config))
+	}
+	if validStripeParams.SecondarySecretCiphertext != nil {
+		t.Fatalf("normalized SecondarySecretCiphertext = %v, want nil", validStripeParams.SecondarySecretCiphertext)
 	}
 
 	validCustomParams := validStripeParams
