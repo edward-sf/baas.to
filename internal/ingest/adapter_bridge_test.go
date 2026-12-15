@@ -221,7 +221,48 @@ func TestBuiltinAdaptersLifecycleMethods(t *testing.T) {
 	if err != nil || customID != "evt_hmac_01" {
 		t.Fatalf("customAdapter.ExtractEventID() = (%q, %v), want (evt_hmac_01, nil)", customID, err)
 	}
-	if _, normErr := customAdapter.Normalize(t.Context(), adapter.NormalizeInput{}); !errors.Is(normErr, adapter.ErrNotImplemented) {
-		t.Fatalf("customAdapter.Normalize() = %v, want ErrNotImplemented", normErr)
+
+	// Declarative JSONPath financial normalization via Registry.NormalizeAndValidate.
+	mappedCfg := json.RawMessage(`{
+		"signature_header": "X-Partner-Sig",
+		"signature_algorithm": "sha512",
+		"signature_encoding": "base64",
+		"timestamp_header": "",
+		"mapping": {
+			"external_event_id": "$.meta.event_id",
+			"event_type": "$.meta.kind",
+			"external_object_id": "$.transfer.id",
+			"amount_minor": "$.transfer.amount_cents",
+			"currency": "$.transfer.currency",
+			"direction": "$.transfer.side",
+			"status": "$.transfer.state",
+			"event_type_map": {"WIRE_SETTLED": "transfer.created"},
+			"direction_map": {"INBOUND": "credit"},
+			"status_map": {"COMPLETED": "settled"}
+		}
+	}`)
+	mappedBody := []byte(`{"meta":{"event_id":"evt_wire_01","kind":"WIRE_SETTLED"},"transfer":{"id":"tr_wire_01","amount_cents":50000,"currency":"usd","side":"INBOUND","state":"COMPLETED"}}`)
+	mappedRes, err := reg.NormalizeAndValidate(t.Context(), adapter.ProviderCustomHMAC, adapter.NormalizeInput{
+		TenantID:          uuid.Must(uuid.NewV7()),
+		Environment:       db.EnvSandbox,
+		SourceID:          uuid.Must(uuid.NewV7()),
+		RawEventID:        uuid.Must(uuid.NewV7()),
+		RawEventCreatedAt: now,
+		ExternalEventID:   "evt_wire_01",
+		ProviderEventType: "WIRE_SETTLED",
+		RawBody:           mappedBody,
+		SourceConfig:      mappedCfg,
+	})
+	if err != nil {
+		t.Fatalf("reg.NormalizeAndValidate(custom_hmac) error = %v", err)
+	}
+	if mappedRes.Event.EventType != domain.EventTransferCreated ||
+		len(mappedRes.LedgerEntries) != 1 ||
+		mappedRes.LedgerEntries[0].AmountMinor != 50000 ||
+		mappedRes.LedgerEntries[0].Currency != domain.Currency("USD") ||
+		mappedRes.LedgerEntries[0].Direction != domain.DirectionCredit ||
+		mappedRes.LedgerEntries[0].Status != domain.StatusSettled ||
+		mappedRes.LedgerEntries[0].EntryType != domain.EntryTransfer {
+		t.Fatalf("unexpected custom_hmac NormalizationResult: %+v", mappedRes)
 	}
 }

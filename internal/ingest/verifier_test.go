@@ -65,10 +65,8 @@ func TestVerifyStripeSignature(t *testing.T) {
 	// Far-future timestamps (including >292 years that would overflow time.Duration) must return ErrTimestampExpired.
 	for _, farUnix := range []int64{now.Add(10 * time.Minute).Unix(), 20000000000, math.MaxInt64} {
 		farTS := strconv.FormatInt(farUnix, 10)
-		farSig := computeTimestampedHMAC(primary, farTS, rawBody)
 		farHeader := http.Header{}
 		farHeader.Set("Stripe-Signature", "t="+farTS+",v1="+strings.ToLower(strings.TrimPrefix(ComputeCustomHMACSignature(primary, farTS, rawBody), "sha256=")))
-		_ = farSig
 		if err := VerifySignature(ProviderStripe, farHeader, rawBody, primary, nil, 5*time.Minute, nil, now); !errors.Is(err, ErrTimestampExpired) {
 			t.Fatalf("VerifySignature(far-future t=%d) err = %v, want ErrTimestampExpired", farUnix, err)
 		}
