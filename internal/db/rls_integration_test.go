@@ -197,7 +197,11 @@ func TestRLSIntegration_ForceRLSAndMigrationRoundTrip(t *testing.T) {
 		t.Fatalf("MigrateUp() after down error = %v", err)
 	}
 
-	tables := []string{"tenants", "api_keys", "sources", "raw_event_dedup", "raw_events", "canonical_events", "ledger_entries", "transactions"}
+	tables := []string{
+		"tenants", "api_keys", "sources", "raw_event_dedup", "raw_events",
+		"canonical_events", "ledger_entries", "transactions",
+		"routes", "delivery_attempts", "dead_letter_events",
+	}
 	for _, table := range tables {
 		var rlsEnabled, rlsForced bool
 		if err := pools.migrator.QueryRow(ctx, `

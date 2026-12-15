@@ -44,6 +44,45 @@ type CanonicalEvent struct {
 	CreatedAt         time.Time `json:"created_at"`
 }
 
+type DeadLetterEvent struct {
+	ID                   uuid.UUID  `json:"id"`
+	TenantID             uuid.UUID  `json:"tenant_id"`
+	Environment          string     `json:"environment"`
+	RouteID              uuid.UUID  `json:"route_id"`
+	CanonicalEventID     uuid.UUID  `json:"canonical_event_id"`
+	LastAttemptID        *uuid.UUID `json:"last_attempt_id"`
+	LastAttemptCreatedAt *time.Time `json:"last_attempt_created_at"`
+	Reason               string     `json:"reason"`
+	Status               string     `json:"status"`
+	AttemptCount         int32      `json:"attempt_count"`
+	LastHttpStatus       *int32     `json:"last_http_status"`
+	LastError            string     `json:"last_error"`
+	ReplayCount          int32      `json:"replay_count"`
+	ReplayedAt           *time.Time `json:"replayed_at"`
+	ResolvedAt           *time.Time `json:"resolved_at"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+}
+
+type DeliveryAttempt struct {
+	ID               uuid.UUID `json:"id"`
+	CreatedAt        time.Time `json:"created_at"`
+	TenantID         uuid.UUID `json:"tenant_id"`
+	Environment      string    `json:"environment"`
+	RouteID          uuid.UUID `json:"route_id"`
+	CanonicalEventID uuid.UUID `json:"canonical_event_id"`
+	DeliveryID       uuid.UUID `json:"delivery_id"`
+	IdempotencyKey   string    `json:"idempotency_key"`
+	AttemptNumber    int32     `json:"attempt_number"`
+	Status           string    `json:"status"`
+	HttpStatus       *int32    `json:"http_status"`
+	LatencyMs        int32     `json:"latency_ms"`
+	ErrorCode        string    `json:"error_code"`
+	ErrorMessage     string    `json:"error_message"`
+	ResponseSnippet  string    `json:"response_snippet"`
+	IsReplay         bool      `json:"is_replay"`
+}
+
 type LedgerEntry struct {
 	ID               uuid.UUID `json:"id"`
 	TenantID         uuid.UUID `json:"tenant_id"`
@@ -84,6 +123,35 @@ type RawEventDedup struct {
 	ExternalEventID string    `json:"external_event_id"`
 	RawEventID      uuid.UUID `json:"raw_event_id"`
 	ReceivedAt      time.Time `json:"received_at"`
+}
+
+type Route struct {
+	ID                                uuid.UUID  `json:"id"`
+	TenantID                          uuid.UUID  `json:"tenant_id"`
+	Environment                       string     `json:"environment"`
+	Name                              string     `json:"name"`
+	TargetUrl                         string     `json:"target_url"`
+	Status                            string     `json:"status"`
+	PayloadFormat                     string     `json:"payload_format"`
+	Filter                            []byte     `json:"filter"`
+	Headers                           []byte     `json:"headers"`
+	SigningSecretCiphertext           []byte     `json:"signing_secret_ciphertext"`
+	KeyVersion                        int32      `json:"key_version"`
+	SecondarySecretCiphertext         []byte     `json:"secondary_secret_ciphertext"`
+	SecondaryKeyVersion               *int32     `json:"secondary_key_version"`
+	SecretRotatedAt                   *time.Time `json:"secret_rotated_at"`
+	MaxAttempts                       int32      `json:"max_attempts"`
+	TimeoutMs                         int32      `json:"timeout_ms"`
+	BackoffInitialMs                  int32      `json:"backoff_initial_ms"`
+	BackoffMaxMs                      int32      `json:"backoff_max_ms"`
+	RateLimitPerSec                   int32      `json:"rate_limit_per_sec"`
+	RateLimitBurst                    int32      `json:"rate_limit_burst"`
+	CircuitBreakerEnabled             bool       `json:"circuit_breaker_enabled"`
+	CircuitBreakerFailureThreshold    int32      `json:"circuit_breaker_failure_threshold"`
+	CircuitBreakerOpenSeconds         int32      `json:"circuit_breaker_open_seconds"`
+	CircuitBreakerHalfOpenMaxRequests int32      `json:"circuit_breaker_half_open_max_requests"`
+	CreatedAt                         time.Time  `json:"created_at"`
+	UpdatedAt                         time.Time  `json:"updated_at"`
 }
 
 type Source struct {

@@ -162,3 +162,27 @@ func TestKeyringRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteSecretAADAndGenerateSigningSecret(t *testing.T) {
+	t.Parallel()
+
+	s1, err := GenerateSigningSecret()
+	if err != nil {
+		t.Fatalf("GenerateSigningSecret() error = %v", err)
+	}
+	s2, err := GenerateSigningSecret()
+	if err != nil {
+		t.Fatalf("GenerateSigningSecret() second error = %v", err)
+	}
+	if !strings.HasPrefix(s1, "baas_sig_") || len(s1) != len("baas_sig_")+43 || s1 == s2 {
+		t.Fatalf("unexpected generated signing secrets: s1=%q len=%d", s1, len(s1))
+	}
+
+	tenantID := uuid.Must(uuid.NewV7())
+	routeID := uuid.Must(uuid.NewV7())
+	srcAAD := SourceSecretAAD(tenantID, "live", routeID, 1)
+	rtAAD := RouteSecretAAD(tenantID, "live", routeID, 1)
+	if bytes.Equal(srcAAD, rtAAD) {
+		t.Fatal("RouteSecretAAD must be domain-separated from SourceSecretAAD")
+	}
+}

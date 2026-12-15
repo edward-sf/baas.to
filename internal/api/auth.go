@@ -82,18 +82,30 @@ func authenticatedAPIKeyFromContext(ctx context.Context) (db.AuthenticatedAPIKey
 	return key, ok
 }
 
-func isLedgerReadPath(path string) bool {
-	return path == "/v1/events" || strings.HasPrefix(path, "/v1/events/") ||
-		path == "/v1/transactions" || strings.HasPrefix(path, "/v1/transactions/")
+func requiredScopeForAPIRequest(method, path string) (scope string, protected bool) {
+	switch {
+	case path == "/v1/routes" || strings.HasPrefix(path, "/v1/routes/"):
+		if method == http.MethodGet || method == http.MethodHead {
+			return "read", true
+		}
+		return "admin", true
+	case path == "/v1/events" || strings.HasPrefix(path, "/v1/events/"),
+		path == "/v1/transactions" || strings.HasPrefix(path, "/v1/transactions/"),
+		path == "/v1/deliveries" || strings.HasPrefix(path, "/v1/deliveries/"),
+		path == "/v1/dlq" || strings.HasPrefix(path, "/v1/dlq/"):
+		return "read", true
+	default:
+		return "", false
+	}
 }
 
-// ledgerReadAuthMiddleware enforces Bearer API key authentication and `read` scope
-// (satisfied by `read` or `admin`) on /v1/events* and /v1/transactions* before Huma
-// parses or validates path/query parameters.
-func ledgerReadAuthMiddleware(auth KeyAuthenticator) func(http.Handler) http.Handler {
+// apiAuthMiddleware enforces Bearer API key authentication and endpoint-required scopes
+// on protected /v1/* management and query paths before Huma parses or validates inputs.
+func apiAuthMiddleware(auth KeyAuthenticator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !isLedgerReadPath(r.URL.Path) {
+			requiredScope, protected := requiredScopeForAPIRequest(r.Method, r.URL.Path)
+			if !protected {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -125,7 +137,7 @@ func ledgerReadAuthMiddleware(auth KeyAuthenticator) func(http.Handler) http.Han
 				return
 			}
 
-			if !authed.HasScope("read") {
+			if !authed.HasScope(requiredScope) {
 				writeProblem(w, logger, http.StatusForbidden, "Forbidden", "api key lacks required scope")
 				return
 			}
