@@ -454,7 +454,7 @@ func ValidateTargetURL(env db.Environment, rawURL string) (string, error) {
 	if parsed.User != nil {
 		return "", fmt.Errorf("%w: target_url must not embed credentials", ErrInvalidInput)
 	}
-	if parsed.Fragment != "" {
+	if parsed.Fragment != "" || strings.Contains(rawURL, "#") {
 		return "", fmt.Errorf("%w: target_url must not include a fragment", ErrInvalidInput)
 	}
 	return scheme + rawURL[len(parsed.Scheme):], nil

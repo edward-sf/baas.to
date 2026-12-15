@@ -541,6 +541,32 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 			t.Fatalf("replay UpsertDeadLetterEvent = (%+v, %v), want status=open attempt_count=4 resolved_at=nil", reopened, reErr)
 		}
 
+		// Stale non-replay escalation with an older timestamp must NOT reopen a 'replayed' DLQ row.
+		if _, repErr := tx.Exec(txCtx, "UPDATE public.dead_letter_events SET status = 'replayed', resolved_at = now() WHERE id = $1", dlqID); repErr != nil {
+			return repErr
+		}
+		staleTime := baseTime.Add(2 * time.Second)
+		if _, staleErr := q.UpsertDeadLetterEvent(txCtx, sqlcgen.UpsertDeadLetterEventParams{
+			ID:                   mustID(t),
+			TenantID:             tenantA,
+			Environment:          string(db.EnvLive),
+			RouteID:              route1.ID,
+			CanonicalEventID:     evID,
+			LastAttemptID:        &attempt2ID,
+			LastAttemptCreatedAt: &staleTime,
+			Reason:               "max_attempts_exhausted",
+			AttemptCount:         1,
+			LastHttpStatus:       &http500,
+			LastError:            "stale older attempt",
+			IsReplay:             false,
+		}); !errors.Is(staleErr, pgx.ErrNoRows) {
+			t.Fatalf("stale non-replay UpsertDeadLetterEvent on replayed row err = %v, want pgx.ErrNoRows", staleErr)
+		}
+		// Restore row to 'open' for subsequent API filter assertions.
+		if _, resErr := tx.Exec(txCtx, "UPDATE public.dead_letter_events SET status = 'open', resolved_at = NULL WHERE id = $1", dlqID); resErr != nil {
+			return resErr
+		}
+
 		// Seed a second canonical event + DLQ item so GET /v1/dlq exercises multi-page cursor pagination + canonical_event_id filtering.
 		raw2ID := mustID(t)
 		ev2ID := mustID(t)

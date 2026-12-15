@@ -96,7 +96,7 @@ func (s *Server) registerLedgerRoutes(store ledger.QueryStore) {
 		Type:         "http",
 		Scheme:       "bearer",
 		BearerFormat: "opaque",
-		Description:  "Tenant- and environment-scoped API key (baas_live_... or baas_test_...) with `read` or `admin` scope.",
+		Description:  "Tenant- and environment-scoped API key (baas_live_... or baas_test_...) with `read`, `replay`, or `admin` scope.",
 	}
 
 	bearerSecurity := []map[string][]string{

@@ -353,6 +353,13 @@ WHERE (
   OR sqlc.arg(is_replay)::boolean
 )
 AND (
+  sqlc.arg(is_replay)::boolean
+  OR public.dead_letter_events.status = 'open'
+  OR EXCLUDED.last_attempt_created_at IS NULL
+  OR public.dead_letter_events.last_attempt_created_at IS NULL
+  OR EXCLUDED.last_attempt_created_at >= public.dead_letter_events.last_attempt_created_at
+)
+AND (
   public.dead_letter_events.last_attempt_id IS DISTINCT FROM EXCLUDED.last_attempt_id
   OR EXCLUDED.last_attempt_id IS NULL
 )

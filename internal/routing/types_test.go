@@ -41,6 +41,7 @@ func TestRouteValidationAndLogRedaction(t *testing.T) {
 		"ftp://hooks.example.com/file",
 		"https://user:pass@hooks.example.com/v1",
 		"https://hooks.example.com/v1#frag",
+		"https://hooks.example.com/v1#",
 		"https:///missing-host",
 		"https://hooks.example.com/\r\nbad",
 		"https://hooks.example.com:/v1",
