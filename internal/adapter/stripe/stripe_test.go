@@ -935,3 +935,143 @@ func TestStripeAdapterMalformedAndIngestParity(t *testing.T) {
 		t.Fatalf("ValidateSource({}) error = %v", err)
 	}
 }
+
+func TestStripeRefundLifecycleAndSecondPassEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	reg := newTestRegistry(t)
+	stripeAdapter := stripe.New()
+
+	// 1. refund.created emits EventRefundCreated with zero ledger entries (no double-count with charge.refunded).
+	refundCreated := []byte(`{"id":"evt_rf_cr_1","object":"event","type":"refund.created","created":1735689600,"data":{"object":{"id":"re_cr_1","object":"refund","amount":1500,"currency":"usd","charge":"ch_cr_1","payment_intent":"pi_cr_1","status":"pending","reason":"requested_by_customer"}}}`)
+	clsCr, err := stripeAdapter.ClassifyEvent(t.Context(), adapter.ClassifyInput{RawBody: refundCreated})
+	if err != nil || clsCr.CanonicalType != domain.EventRefundCreated || clsCr.Financial {
+		t.Fatalf("ClassifyEvent(refund.created) = %+v, err=%v", clsCr, err)
+	}
+	resCr := normalizeRaw(t, reg, refundCreated)
+	if resCr.Event.EventType != domain.EventRefundCreated || len(resCr.LedgerEntries) != 0 {
+		t.Fatalf("refund.created = %+v", resCr)
+	}
+
+	// 2. refund.updated (pending) -> EventRefundUpdated, 0 ledger entries.
+	refundUpdPending := []byte(`{"id":"evt_rf_up_1","object":"event","type":"refund.updated","created":1735689610,"data":{"object":{"id":"re_cr_1","object":"refund","amount":1500,"currency":"usd","charge":"ch_cr_1","payment_intent":"pi_cr_1","status":"pending"},"previous_attributes":{"metadata":{}}}}`)
+	clsUpdP, err := stripeAdapter.ClassifyEvent(t.Context(), adapter.ClassifyInput{RawBody: refundUpdPending})
+	if err != nil || clsUpdP.CanonicalType != domain.EventRefundUpdated || clsUpdP.Financial {
+		t.Fatalf("ClassifyEvent(refund.updated pending) = %+v, err=%v", clsUpdP, err)
+	}
+	resUpdP := normalizeRaw(t, reg, refundUpdPending)
+	if resUpdP.Event.EventType != domain.EventRefundUpdated || len(resUpdP.LedgerEntries) != 0 {
+		t.Fatalf("refund.updated pending = %+v", resUpdP)
+	}
+
+	// 3. refund.updated transitioning pending -> failed emits 1 compensating credit entry.
+	refundUpdFailed := []byte(`{"id":"evt_rf_up_2","object":"event","type":"refund.updated","created":1735689620,"data":{"object":{"id":"re_cr_1","object":"refund","amount":1500,"currency":"usd","charge":"ch_cr_1","payment_intent":"pi_cr_1","status":"failed","failure_reason":"expired_or_canceled_card"},"previous_attributes":{"status":"pending"}}}`)
+	clsUpdF, err := stripeAdapter.ClassifyEvent(t.Context(), adapter.ClassifyInput{RawBody: refundUpdFailed})
+	if err != nil || clsUpdF.CanonicalType != domain.EventRefundFailed || !clsUpdF.Financial {
+		t.Fatalf("ClassifyEvent(refund.updated -> failed) = %+v, err=%v", clsUpdF, err)
+	}
+	resUpdF := normalizeRaw(t, reg, refundUpdFailed)
+	if resUpdF.Event.EventType != domain.EventRefundFailed || len(resUpdF.LedgerEntries) != 1 ||
+		resUpdF.LedgerEntries[0].Direction != domain.DirectionCredit || resUpdF.LedgerEntries[0].AmountMinor != 1500 {
+		t.Fatalf("refund.updated -> failed = %+v", resUpdF)
+	}
+
+	// 4. Subsequent metadata-only edit on an already-failed refund (refund.updated and charge.refund.updated)
+	// must NOT emit another compensating credit entry.
+	for _, evType := range []string{"refund.updated", "charge.refund.updated"} {
+		alreadyFailedMeta := []byte(`{"id":"evt_rf_meta_` + evType + `","object":"event","type":"` + evType + `","created":1735689630,"data":{"object":{"id":"re_cr_1","object":"refund","amount":1500,"currency":"usd","charge":"ch_cr_1","payment_intent":"pi_cr_1","status":"failed"},"previous_attributes":{"metadata":{"note":"old"}}}}`)
+		clsMeta, cErr := stripeAdapter.ClassifyEvent(t.Context(), adapter.ClassifyInput{RawBody: alreadyFailedMeta})
+		if cErr != nil || clsMeta.CanonicalType != domain.EventRefundUpdated || clsMeta.Financial {
+			t.Fatalf("ClassifyEvent(%s metadata-only on failed) = %+v, err=%v", evType, clsMeta, cErr)
+		}
+		resMeta := normalizeRaw(t, reg, alreadyFailedMeta)
+		if resMeta.Event.EventType != domain.EventRefundUpdated || len(resMeta.LedgerEntries) != 0 {
+			t.Fatalf("%s metadata-only on failed must emit 0 entries, got %+v", evType, resMeta)
+		}
+	}
+
+	// 5. Unknown future refund.* event delegates cleanly to EventUnclassified without requiring money fields.
+	unknownRefund := []byte(`{"id":"evt_rf_unk_1","object":"event","type":"refund.requires_action","created":1735689640,"data":{"object":{"id":"re_unk_1","object":"refund","status":"requires_action"}}}`)
+	resUnkRf := normalizeRaw(t, reg, unknownRefund)
+	if resUnkRf.Event.EventType != domain.EventUnclassified || len(resUnkRf.LedgerEntries) != 0 {
+		t.Fatalf("unknown refund.* = %+v", resUnkRf)
+	}
+
+	// 6. Ignored raw Stripe fields containing \u0000 must succeed in both ExtractEventMetadata,
+	// ExtractEventID, and Normalize (preserving ingest/normalize parity without dropping valid payments).
+	ignoredNUL := []byte(`{"id":"evt_nul_ign_1","object":"event","type":"payment_intent.succeeded","created":1735689650,"data":{"object":{"id":"pi_nul_ign_1","amount":2500,"currency":"usd","description":"customer\u0000note"}}}`)
+	if _, iErr := ingest.ExtractEventMetadata(ingest.ProviderStripe, nil, ignoredNUL, nil); iErr != nil {
+		t.Fatalf("ingest.ExtractEventMetadata(ignored NUL) error = %v", iErr)
+	}
+	if _, sErr := stripeAdapter.ExtractEventID(t.Context(), adapter.ExtractInput{RawBody: ignoredNUL}); sErr != nil {
+		t.Fatalf("stripe.ExtractEventID(ignored NUL) error = %v", sErr)
+	}
+	resIgnNUL := normalizeRaw(t, reg, ignoredNUL)
+	if resIgnNUL.Event.EventType != domain.EventPaymentSucceeded || len(resIgnNUL.LedgerEntries) != 1 || resIgnNUL.LedgerEntries[0].AmountMinor != 2500 {
+		t.Fatalf("normalize(ignored NUL) = %+v", resIgnNUL)
+	}
+
+	// 7. charge.succeeded with omitted `captured` and `amount_captured: 0`: ClassifyEvent and Normalize agree on EventPaymentAuthorized.
+	chargeOmittedCap := []byte(`{"id":"evt_ch_cap0","object":"event","type":"charge.succeeded","created":1735689660,"data":{"object":{"id":"ch_cap0","amount":4000,"amount_captured":0,"currency":"usd","payment_intent":"pi_cap0"}}}`)
+	clsCap0, err := stripeAdapter.ClassifyEvent(t.Context(), adapter.ClassifyInput{RawBody: chargeOmittedCap})
+	if err != nil || clsCap0.CanonicalType != domain.EventPaymentAuthorized || !clsCap0.Financial {
+		t.Fatalf("ClassifyEvent(charge.succeeded amount_captured=0) = %+v, err=%v", clsCap0, err)
+	}
+	resCap0 := normalizeRaw(t, reg, chargeOmittedCap)
+	if resCap0.Event.EventType != domain.EventPaymentAuthorized || len(resCap0.LedgerEntries) != 1 || resCap0.LedgerEntries[0].Status != domain.StatusAuthorized {
+		t.Fatalf("Normalize(charge.succeeded amount_captured=0) = %+v", resCap0)
+	}
+
+	// 8. treasury.outbound_payment.expected_arrival_date_updated emits EventTreasuryOutboundPaymentUpdated (non-financial).
+	obpETA := []byte(`{"id":"evt_obp_eta_1","object":"event","type":"treasury.outbound_payment.expected_arrival_date_updated","created":1735689670,"data":{"object":{"id":"obp_eta_1","amount":9000,"currency":"usd","financial_account":"fa_eta_1","status":"processing"}}}`)
+	clsETA, err := stripeAdapter.ClassifyEvent(t.Context(), adapter.ClassifyInput{RawBody: obpETA})
+	if err != nil || clsETA.CanonicalType != domain.EventTreasuryOutboundPaymentUpdated || clsETA.Financial {
+		t.Fatalf("ClassifyEvent(treasury ETA update) = %+v, err=%v", clsETA, err)
+	}
+	resETA := normalizeRaw(t, reg, obpETA)
+	if resETA.Event.EventType != domain.EventTreasuryOutboundPaymentUpdated || len(resETA.LedgerEntries) != 0 {
+		t.Fatalf("Normalize(treasury ETA update) = %+v", resETA)
+	}
+
+	// 9. latestEffectiveRefund skips leading failed and canceled refunds to select the next effective refund.
+	skipFailedRef := []byte(`{"id":"evt_ch_skip_rf","object":"event","type":"charge.refunded","created":1735689680,"data":{"object":{"id":"ch_skip_rf","amount":5000,"amount_captured":5000,"amount_refunded":1200,"currency":"usd","refunded":false,"refunds":{"data":[{"id":"re_fail_0","amount":500,"status":"failed"},{"id":"re_can_1","amount":700,"status":"canceled"},{"id":"re_ok_2","amount":1200,"status":"succeeded","reason":"requested_by_customer"}]}}}}`)
+	resSkipRf := normalizeRaw(t, reg, skipFailedRef)
+	if len(resSkipRf.LedgerEntries) != 1 || resSkipRf.LedgerEntries[0].AmountMinor != 1200 {
+		t.Fatalf("latestEffectiveRefund skip failed/canceled = %+v", resSkipRf.LedgerEntries)
+	}
+	var skipData map[string]any
+	if uErr := json.Unmarshal(resSkipRf.Event.Data, &skipData); uErr != nil || skipData["refund_id"] != "re_ok_2" {
+		t.Fatalf("expected refund_id=re_ok_2, got %v (err=%v)", skipData["refund_id"], uErr)
+	}
+
+	// 10. transfer.reversed with previous_attributes omitting amount_reversed (partial) emits 0 ledger entries.
+	trRevMeta := []byte(`{"id":"evt_tr_rev_meta","object":"event","type":"transfer.reversed","created":1735689690,"data":{"object":{"id":"tr_rev_meta","amount":5000,"amount_reversed":1000,"reversed":false,"currency":"usd","destination":"acct_meta"},"previous_attributes":{"metadata":{"note":"old"}}}}`)
+	resTrMeta := normalizeRaw(t, reg, trRevMeta)
+	if resTrMeta.Event.EventType != domain.EventTransferReversed || len(resTrMeta.LedgerEntries) != 0 {
+		t.Fatalf("transfer.reversed metadata-only = %+v", resTrMeta)
+	}
+
+	// 11. charge.dispute.closed with status=warning_closed emits EventDisputeClosed with 0 ledger entries.
+	dpWarnClosed := []byte(`{"id":"evt_dp_wc_1","object":"event","type":"charge.dispute.closed","created":1735689700,"data":{"object":{"id":"dp_wc_1","amount":3000,"currency":"usd","charge":"ch_wc_1","payment_intent":"pi_wc_1","status":"warning_closed","reason":"general"}}}`)
+	clsWC, err := stripeAdapter.ClassifyEvent(t.Context(), adapter.ClassifyInput{RawBody: dpWarnClosed})
+	if err != nil || clsWC.CanonicalType != domain.EventDisputeClosed || clsWC.Financial {
+		t.Fatalf("ClassifyEvent(warning_closed) = %+v, err=%v", clsWC, err)
+	}
+	resWC := normalizeRaw(t, reg, dpWarnClosed)
+	if resWC.Event.EventType != domain.EventDisputeClosed || len(resWC.LedgerEntries) != 0 {
+		t.Fatalf("Normalize(warning_closed) = %+v", resWC)
+	}
+
+	// 12. UGX Stripe 2-decimal wire override hint (ISO-4217 is 0 decimals, Stripe wire uses 2).
+	ugxPI := []byte(`{"id":"evt_ugx_1","object":"event","type":"payment_intent.succeeded","created":1735689710,"data":{"object":{"id":"pi_ugx_1","amount":150000,"currency":"ugx","status":"succeeded"}}}`)
+	resUGX := normalizeRaw(t, reg, ugxPI)
+	if resUGX.LedgerEntries[0].Currency != domain.Currency("UGX") || resUGX.LedgerEntries[0].AmountMinor != 150000 {
+		t.Fatalf("UGX entry = %+v", resUGX.LedgerEntries[0])
+	}
+	var ugxMeta struct {
+		StripeWireMinorUnits int `json:"stripe_wire_minor_units"`
+	}
+	if uErr := json.Unmarshal(resUGX.Event.Metadata, &ugxMeta); uErr != nil || ugxMeta.StripeWireMinorUnits != 2 {
+		t.Fatalf("expected UGX stripe_wire_minor_units=2, got %+v (err=%v)", ugxMeta, uErr)
+	}
+}

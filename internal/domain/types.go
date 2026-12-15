@@ -84,6 +84,7 @@ const (
 	EventTreasuryCreditFailed            EventType = "treasury.credit.failed"
 	EventTreasuryDebitReceived           EventType = "treasury.debit.received"
 	EventTreasuryOutboundPaymentCreated  EventType = "treasury.outbound_payment.created"
+	EventTreasuryOutboundPaymentUpdated  EventType = "treasury.outbound_payment.updated"
 	EventTreasuryOutboundPaymentPosted   EventType = "treasury.outbound_payment.posted"
 	EventTreasuryOutboundPaymentFailed   EventType = "treasury.outbound_payment.failed"
 	EventTreasuryOutboundPaymentCanceled EventType = "treasury.outbound_payment.canceled"

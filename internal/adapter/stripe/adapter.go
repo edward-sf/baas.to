@@ -107,7 +107,7 @@ func (Adapter) ClassifyEvent(_ context.Context, input adapter.ClassifyInput) (ad
 		providerType == "refund.updated" ||
 		providerType == "charge.refund.updated") {
 		var err error
-		hdr, err = extractObjectHeader(env.Data)
+		hdr, err = extractObjectHeader(env.Data, providerType)
 		if err != nil {
 			return adapter.EventClassification{}, fmt.Errorf("%w: %w", adapter.ErrInvalidPayload, err)
 		}
@@ -160,7 +160,7 @@ func (Adapter) Normalize(_ context.Context, input adapter.NormalizeInput) (adapt
 	case providerType == "charge.refunded":
 		return normalizeChargeRefunded(input, env, providerType, extEventID, dataEnv.Object, dataEnv.PreviousAttributes)
 	case providerType == "charge.refund.updated" || strings.HasPrefix(providerType, "refund."):
-		return normalizeRefund(input, env, providerType, extEventID, dataEnv.Object)
+		return normalizeRefund(input, env, providerType, extEventID, dataEnv.Object, dataEnv.PreviousAttributes)
 	case strings.HasPrefix(providerType, "charge."):
 		return normalizeCharge(input, env, providerType, extEventID, dataEnv.Object)
 	case strings.HasPrefix(providerType, "transfer."):
@@ -208,7 +208,7 @@ func classifyStripeEventType(providerType string, hdr genericObjectHeader) (doma
 	case "charge.captured":
 		return domain.EventPaymentCaptured, true
 	case "charge.succeeded":
-		if hdr.Captured != nil && !*hdr.Captured {
+		if !hdr.isCaptured() {
 			return domain.EventPaymentAuthorized, true
 		}
 		return domain.EventPaymentSucceeded, true
@@ -224,6 +224,9 @@ func classifyStripeEventType(providerType string, hdr genericObjectHeader) (doma
 		return domain.EventRefundFailed, true
 	case "refund.updated", "charge.refund.updated":
 		if hdr.Status == "failed" {
+			if hdr.refundFailedTransition != nil && !*hdr.refundFailedTransition {
+				return domain.EventRefundUpdated, false
+			}
 			return domain.EventRefundFailed, true
 		}
 		return domain.EventRefundUpdated, false
@@ -231,7 +234,9 @@ func classifyStripeEventType(providerType string, hdr genericObjectHeader) (doma
 	// Payments — Disputes
 	// Only dispute.created (non-warning) and dispute.closed (won/lost) emit ledger entries so
 	// supplementary timing/evidence events (updated, funds_withdrawn, funds_reinstated, warning_*)
-	// never double-count disputed funds.
+	// never double-count disputed funds. (Stateless per-event trade-off: a warning_* inquiry that
+	// later escalates to a chargeback without a new dispute.created event relies on dispute.closed
+	// or downstream reconciliation.)
 	case "charge.dispute.created":
 		if isDisputeWarningInquiry(hdr.Status) {
 			return domain.EventDisputeCreated, false
@@ -284,7 +289,7 @@ func classifyStripeEventType(providerType string, hdr genericObjectHeader) (doma
 	case "treasury.outbound_payment.created", "treasury.outbound_payment.processing":
 		return domain.EventTreasuryOutboundPaymentCreated, true
 	case "treasury.outbound_payment.expected_arrival_date_updated":
-		return domain.EventTreasuryOutboundPaymentCreated, false
+		return domain.EventTreasuryOutboundPaymentUpdated, false
 	case "treasury.outbound_payment.posted":
 		return domain.EventTreasuryOutboundPaymentPosted, true
 	case "treasury.outbound_payment.failed":
@@ -644,8 +649,8 @@ func normalizeChargeRefunded(
 
 	refundID := ""
 	refundReason := ""
-	if latest := latestEffectiveRefund(ch.Refunds); latest != nil {
-		refundID, err = validateStrictID("charge.refunds.data[0].id", latest.ID, false)
+	if latest, idx := latestEffectiveRefund(ch.Refunds); latest != nil {
+		refundID, err = validateStrictID(fmt.Sprintf("charge.refunds.data[%d].id", idx), latest.ID, false)
 		if err != nil {
 			return adapter.NormalizationResult{}, err
 		}
@@ -726,8 +731,8 @@ func resolveRefundDelta(totalRefunded int64, refunds *refundList, rawPrev json.R
 		return 0, nil
 	}
 
-	if latest := latestEffectiveRefund(refunds); latest != nil && latest.Amount != "" {
-		latestAmt, err := parseRequiredNonNegativeAmount("charge.refunds.data[0].amount", latest.Amount)
+	if latest, idx := latestEffectiveRefund(refunds); latest != nil && latest.Amount != "" {
+		latestAmt, err := parseRequiredNonNegativeAmount(fmt.Sprintf("charge.refunds.data[%d].amount", idx), latest.Amount)
 		if err != nil {
 			return 0, err
 		}
@@ -736,17 +741,34 @@ func resolveRefundDelta(totalRefunded int64, refunds *refundList, rawPrev json.R
 	return totalRefunded, nil
 }
 
-func latestEffectiveRefund(list *refundList) *refundItem {
+func latestEffectiveRefund(list *refundList) (item *refundItem, idx int) {
 	if list == nil {
-		return nil
+		return nil, -1
 	}
 	for i := range list.Data {
 		st := list.Data[i].Status
 		if st != "failed" && st != "canceled" {
-			return &list.Data[i]
+			return &list.Data[i], i
 		}
 	}
-	return nil
+	return nil, -1
+}
+
+// refundTransitionedToFailed reports whether a refund.updated / charge.refund.updated
+// event represents a real transition into "failed". When data.previous_attributes is
+// present and either omits "status" (e.g. a metadata-only edit on an already-failed
+// refund) or already had status "failed", this returns false so no duplicate
+// compensating credit entry is emitted.
+func refundTransitionedToFailed(rawPrev json.RawMessage) (bool, error) {
+	trimmedPrev := bytes.TrimSpace(rawPrev)
+	if len(trimmedPrev) == 0 || bytes.Equal(trimmedPrev, []byte("null")) {
+		return true, nil
+	}
+	var prev refundPreviousAttributes
+	if err := decodeStrictJSON(trimmedPrev, &prev); err != nil {
+		return false, fmt.Errorf("%w: decode refund previous_attributes: %w", adapter.ErrUnparseablePayload, err)
+	}
+	return prev.Status != "" && prev.Status != "failed", nil
 }
 
 func normalizeRefund(
@@ -755,7 +777,16 @@ func normalizeRefund(
 	providerType string,
 	extEventID string,
 	rawObj json.RawMessage,
+	rawPrev json.RawMessage,
 ) (adapter.NormalizationResult, error) {
+	// Unknown future refund.* event types delegate to normalizeUnclassified before requiring refund money fields.
+	if providerType != "refund.created" &&
+		providerType != "refund.failed" &&
+		providerType != "refund.updated" &&
+		providerType != "charge.refund.updated" {
+		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
+	}
+
 	var rf refundObject
 	if err := decodeStrictJSON(rawObj, &rf); err != nil {
 		return adapter.NormalizationResult{}, fmt.Errorf("%w: decode refund: %w", adapter.ErrUnparseablePayload, err)
@@ -782,7 +813,20 @@ func normalizeRefund(
 		return adapter.NormalizationResult{}, err
 	}
 
-	canonicalType, financial := classifyStripeEventType(providerType, genericObjectHeader{Status: rf.Status})
+	hdr := genericObjectHeader{Status: rf.Status}
+	if providerType == "refund.updated" || providerType == "charge.refund.updated" {
+		transitioned, prevErr := refundTransitionedToFailed(rawPrev)
+		if prevErr != nil {
+			return adapter.NormalizationResult{}, prevErr
+		}
+		hdr.refundFailedTransition = &transitioned
+	}
+
+	canonicalType, financial := classifyStripeEventType(providerType, hdr)
+	if canonicalType == domain.EventUnclassified {
+		return normalizeUnclassified(input, env, providerType, extEventID, rawObj)
+	}
+
 	extObjID := firstNonEmpty(piID, chID, rfID)
 	occurredAt := parseUnixTimestampOrFallback(env.Created, rf.Created, input.RawEventCreatedAt)
 
@@ -816,8 +860,8 @@ func normalizeRefund(
 		return adapter.NormalizationResult{}, err
 	}
 
-	// Only async refund failures emit a compensating credit entry; refund.created / non-failed updates
-	// emit canonical events only so they never double-count charge.refunded.
+	// Only async refund failures (or real transitions to "failed") emit a compensating credit entry;
+	// refund.created and non-transition updates emit canonical events only so they never double-count.
 	var entries []domain.LedgerEntry
 	if financial {
 		dataMap["direction"] = string(domain.DirectionCredit)
@@ -1570,7 +1614,7 @@ func marshalJSONObject(m map[string]any) (json.RawMessage, error) {
 	return raw, nil
 }
 
-func extractObjectHeader(rawData json.RawMessage) (genericObjectHeader, error) {
+func extractObjectHeader(rawData json.RawMessage, providerType string) (genericObjectHeader, error) {
 	var dataEnv eventDataEnvelope
 	if err := decodeStrictJSON(rawData, &dataEnv); err != nil {
 		return genericObjectHeader{}, err
@@ -1581,6 +1625,13 @@ func extractObjectHeader(rawData json.RawMessage) (genericObjectHeader, error) {
 	var hdr genericObjectHeader
 	if err := decodeStrictJSON(dataEnv.Object, &hdr); err != nil {
 		return genericObjectHeader{}, err
+	}
+	if providerType == "refund.updated" || providerType == "charge.refund.updated" {
+		transitioned, err := refundTransitionedToFailed(dataEnv.PreviousAttributes)
+		if err != nil {
+			return genericObjectHeader{}, err
+		}
+		hdr.refundFailedTransition = &transitioned
 	}
 	return hdr, nil
 }

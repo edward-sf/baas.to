@@ -81,11 +81,23 @@ type eventDataEnvelope struct {
 }
 
 type genericObjectHeader struct {
-	ID       string      `json:"id"`
-	Object   string      `json:"object"`
-	Created  json.Number `json:"created"`
-	Status   string      `json:"status"`
-	Captured *bool       `json:"captured"`
+	ID             string      `json:"id"`
+	Object         string      `json:"object"`
+	Created        json.Number `json:"created"`
+	Status         string      `json:"status"`
+	Captured       *bool       `json:"captured"`
+	AmountCaptured json.Number `json:"amount_captured"`
+
+	// Set internally from data.previous_attributes for refund update classification.
+	refundFailedTransition *bool
+}
+
+func (h genericObjectHeader) isCaptured() bool {
+	if h.Captured != nil {
+		return *h.Captured
+	}
+	// If captured field is omitted in minimal synthetic payloads, assume captured unless amount_captured is explicitly 0.
+	return h.AmountCaptured != "0"
 }
 
 type paymentIntentObject struct {
@@ -123,15 +135,18 @@ type chargeObject struct {
 }
 
 func (c chargeObject) isCaptured() bool {
-	if c.Captured != nil {
-		return *c.Captured
-	}
-	// If captured field is omitted in minimal synthetic payloads, assume captured unless amount_captured is explicitly 0.
-	return c.AmountCaptured != "0"
+	return genericObjectHeader{
+		Captured:       c.Captured,
+		AmountCaptured: c.AmountCaptured,
+	}.isCaptured()
 }
 
 type chargePreviousAttributes struct {
 	AmountRefunded json.Number `json:"amount_refunded"`
+}
+
+type refundPreviousAttributes struct {
+	Status string `json:"status"`
 }
 
 type refundList struct {
@@ -254,13 +269,21 @@ type treasuryObject struct {
 	Created          json.Number  `json:"created"`
 }
 
-// decodeStrictJSON validates PostgreSQL-JSONB safety (UTF-8, single JSON object,
-// zero \u0000 Unicode NUL escapes) and decodes using json.Decoder.UseNumber() so
-// numeric fields are never coerced through float64.
+// decodeStrictJSON validates UTF-8 and single-JSON-object structure and decodes
+// using json.Decoder.UseNumber() so numeric fields are never coerced through
+// float64. PostgreSQL JSONB NUL-safety (\u0000 rejection) is enforced on emitted
+// canonical fields via validateStrictID and marshalJSONObject (domain.ValidateJSONBObject)
+// so ignored raw Stripe fields (e.g. customer descriptions) cannot cause false failures.
 func decodeStrictJSON(raw []byte, dst any) error {
 	trimmed := bytes.TrimSpace(raw)
-	if err := domain.ValidateJSONBObject(trimmed); err != nil {
-		return err
+	if len(trimmed) == 0 {
+		return errors.New("empty JSON payload")
+	}
+	if !utf8.Valid(trimmed) {
+		return errors.New("JSON payload must be valid UTF-8")
+	}
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
+		return errors.New("JSON payload must be a valid JSON object")
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
