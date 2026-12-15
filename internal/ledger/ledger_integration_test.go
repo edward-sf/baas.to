@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -356,15 +357,78 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 	}
 	failFanOut = false
 
-	// 4. Deterministic unparseable payload cancels the River job cleanly (not retried indefinitely).
+	// 4. Deterministic unparseable payload cancels the River job cleanly (*river.JobCancelError).
 	badJob := insertRawWebhook(ctx, t, appPool, tenantALive, customSourceID, "custom_hmac", "evt_int_bad_float", "transfer.created",
 		[]byte(`{"event_id":"evt_int_bad_float","kind":"transfer.created","wire_id":"wire_bad","ts":"2025-05-01T10:03:00Z","amount_minor":19.99}`),
 		baseTime.Add(180*time.Second))
-	if badErr := normalizer.NormalizeRawEvent(ctx, badJob); badErr == nil {
-		t.Fatal("expected river.JobCancel error for floating-point amount payload")
+	badErr := normalizer.NormalizeRawEvent(ctx, badJob)
+	var cancelErr *river.JobCancelError
+	if !errors.As(badErr, &cancelErr) {
+		t.Fatalf("expected *river.JobCancelError for floating-point amount payload, got %v", badErr)
 	}
 
-	// 5. Verify baas_app RLS fail-closed behavior and append-only immutability triggers.
+	// 4b. Non-financial Stripe event (account.updated) persists in canonical_events with 0 ledger entries and 0 transactions.
+	nonFinJob := insertRawWebhook(ctx, t, appPool, tenantALive, stripeSourceID, "stripe", "evt_int_acct_upd", "account.updated",
+		[]byte(`{"id":"evt_int_acct_upd","object":"event","type":"account.updated","created":1746093690,"data":{"object":{"id":"acct_syn_nonfin_1","object":"account","charges_enabled":true,"payouts_enabled":true}}}`),
+		baseTime.Add(90*time.Second))
+	if nfErr := normalizer.NormalizeRawEvent(ctx, nonFinJob); nfErr != nil {
+		t.Fatalf("NormalizeRawEvent(non-financial account.updated) error = %v", nfErr)
+	}
+
+	// 4c. Out-of-order compensating credits in Postgres:
+	//     - refund.failed (credit 2000) arriving BEFORE charge.refunded (debit 2000) -> exact commutative refunded_amount_minor = 0!
+	//     - charge.dispute.closed (won, credit 1500) arriving BEFORE charge.dispute.created (debit 1500) -> exact commutative disputed_amount_minor = 0!
+	oooJobs := []queue.NormalizeRawEventArgs{
+		insertRawWebhook(ctx, t, appPool, tenantALive, stripeSourceID, "stripe", "evt_ooo_pi_settle", "payment_intent.succeeded",
+			[]byte(`{"id":"evt_ooo_pi_settle","object":"event","type":"payment_intent.succeeded","created":1746093700,"data":{"object":{"id":"pi_syn_ooo_comm","object":"payment_intent","amount":8000,"amount_received":8000,"currency":"usd","status":"succeeded","created":1746093700}}}`),
+			baseTime.Add(100*time.Second)),
+		insertRawWebhook(ctx, t, appPool, tenantALive, stripeSourceID, "stripe", "evt_ooo_ref_failed_first", "refund.failed",
+			[]byte(`{"id":"evt_ooo_ref_failed_first","object":"event","type":"refund.failed","created":1746093705,"data":{"object":{"id":"re_syn_ooo_1","object":"refund","amount":2000,"currency":"usd","payment_intent":"pi_syn_ooo_comm","charge":"ch_syn_ooo_comm","status":"failed","created":1746093705}}}`),
+			baseTime.Add(105*time.Second)),
+		insertRawWebhook(ctx, t, appPool, tenantALive, stripeSourceID, "stripe", "evt_ooo_ref_debit_second", "charge.refunded",
+			[]byte(`{"id":"evt_ooo_ref_debit_second","object":"event","type":"charge.refunded","created":1746093704,"data":{"object":{"id":"ch_syn_ooo_comm","object":"charge","amount":8000,"amount_captured":8000,"amount_refunded":2000,"refunded":false,"currency":"usd","payment_intent":"pi_syn_ooo_comm","created":1746093700},"previous_attributes":{"amount_refunded":0}}}`),
+			baseTime.Add(106*time.Second)),
+		insertRawWebhook(ctx, t, appPool, tenantALive, stripeSourceID, "stripe", "evt_ooo_dp_won_first", "charge.dispute.closed",
+			[]byte(`{"id":"evt_ooo_dp_won_first","object":"event","type":"charge.dispute.closed","created":1746093708,"data":{"object":{"id":"dp_syn_ooo_1","object":"dispute","amount":1500,"currency":"usd","payment_intent":"pi_syn_ooo_comm","charge":"ch_syn_ooo_comm","status":"won","created":1746093708}}}`),
+			baseTime.Add(108*time.Second)),
+		insertRawWebhook(ctx, t, appPool, tenantALive, stripeSourceID, "stripe", "evt_ooo_dp_created_second", "charge.dispute.created",
+			[]byte(`{"id":"evt_ooo_dp_created_second","object":"event","type":"charge.dispute.created","created":1746093707,"data":{"object":{"id":"dp_syn_ooo_1","object":"dispute","amount":1500,"currency":"usd","payment_intent":"pi_syn_ooo_comm","charge":"ch_syn_ooo_comm","status":"needs_response","created":1746093707}}}`),
+			baseTime.Add(109*time.Second)),
+	}
+	for _, j := range oooJobs {
+		if jErr := normalizer.NormalizeRawEvent(ctx, j); jErr != nil {
+			t.Fatalf("NormalizeRawEvent(ooo %s) error = %v", j.RawEventID, jErr)
+		}
+	}
+
+	// 4d. Concurrent normalization of two distinct raw events targeting the SAME external_object_id
+	//     exercises InsertTransactionIfNotExists conflict -> SELECT ... FOR UPDATE locking cleanly.
+	concJob1 := insertRawWebhook(ctx, t, appPool, tenantALive, stripeSourceID, "stripe", "evt_conc_pi_ok", "payment_intent.succeeded",
+		[]byte(`{"id":"evt_conc_pi_ok","object":"event","type":"payment_intent.succeeded","created":1746093800,"data":{"object":{"id":"pi_syn_concurrent","object":"payment_intent","amount":4500,"amount_received":4500,"currency":"usd","status":"succeeded","created":1746093800}}}`),
+		baseTime.Add(200*time.Second))
+	concJob2 := insertRawWebhook(ctx, t, appPool, tenantALive, stripeSourceID, "stripe", "evt_conc_ref_1", "charge.refunded",
+		[]byte(`{"id":"evt_conc_ref_1","object":"event","type":"charge.refunded","created":1746093805,"data":{"object":{"id":"ch_syn_conc","object":"charge","amount":4500,"amount_captured":4500,"amount_refunded":1200,"refunded":false,"currency":"usd","payment_intent":"pi_syn_concurrent","created":1746093800},"previous_attributes":{"amount_refunded":0}}}`),
+		baseTime.Add(205*time.Second))
+
+	var (
+		wg       sync.WaitGroup
+		concErrs [2]error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		concErrs[0] = normalizer.NormalizeRawEvent(ctx, concJob1)
+	}()
+	go func() {
+		defer wg.Done()
+		concErrs[1] = normalizer.NormalizeRawEvent(ctx, concJob2)
+	}()
+	wg.Wait()
+	if concErrs[0] != nil || concErrs[1] != nil {
+		t.Fatalf("concurrent NormalizeRawEvent errors = (%v, %v)", concErrs[0], concErrs[1])
+	}
+
+	// 5. Verify baas_app RLS fail-closed behavior, cross-tenant FK enforcement, and append-only immutability triggers.
 	var unsetEvents, unsetEntries, unsetTxs int
 	if qErr := appPool.QueryRow(ctx, "SELECT count(*) FROM public.canonical_events").Scan(&unsetEvents); qErr != nil {
 		t.Fatalf("unset RLS SELECT canonical_events error = %v", qErr)
@@ -390,6 +454,38 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 			t.Fatalf("%s error = %v, want Postgres SQLSTATE %s", label, err, wantCode)
 		}
 	}
+
+	// Cross-tenant FK check: inserting a canonical_events row under tenantB referencing tenantA's raw_events
+	// MUST fail with SQLSTATE 23503 (foreign_key_violation) under tenantB RLS context!
+	tenantBSourceID := mustID(t)
+	if bSrcErr := db.WithTenantTx(ctx, appPool, tenantBLive, func(txCtx context.Context, tx pgx.Tx) error {
+		_, cErr := sqlcgen.New(tx).CreateSource(txCtx, sqlcgen.CreateSourceParams{
+			ID:                      tenantBSourceID,
+			TenantID:                tenantB,
+			Environment:             string(db.EnvLive),
+			Name:                    "Tenant B Stripe",
+			Provider:                "stripe",
+			Status:                  "active",
+			SigningSecretCiphertext: []byte("synthetic_ciphertext_b"),
+			KeyVersion:              1,
+			ReplayWindowSeconds:     300,
+			Config:                  []byte(`{}`),
+		})
+		return cErr
+	}); bSrcErr != nil {
+		t.Fatalf("provision tenantB source: %v", bSrcErr)
+	}
+	crossFKErr := db.WithTenantTx(ctx, appPool, tenantBLive, func(txCtx context.Context, tx pgx.Tx) error {
+		_, execErr := tx.Exec(txCtx, `
+			INSERT INTO public.canonical_events (
+				id, tenant_id, environment, source_id, raw_event_id, raw_event_created_at,
+				provider, provider_event_type, external_event_id, event_type, external_object_id,
+				occurred_at, data, metadata
+			) VALUES ($1, $2, 'live', $3, $4, $5, 'stripe', 'payment_intent.succeeded', 'evt_cross_fk', 'payment.succeeded', 'pi_cross', now(), '{}'::jsonb, '{}'::jsonb)
+		`, mustID(t), tenantB, tenantBSourceID, jobs[0].RawEventID, jobs[0].RawEventCreatedAt)
+		return execErr
+	})
+	assertPGCode(crossFKErr, "23503", "cross-tenant canonical_events -> raw_events FK")
 
 	for _, dml := range []struct {
 		label string
@@ -417,6 +513,53 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 	assertPGCode(ownerDelTx, "55000", "DELETE transactions as baas_migrator")
 
 	// 6. Exercise all 5 Huma REST endpoints end-to-end against live baas_app Postgres + PostgresKeyAuthenticator!
+	// Provision admin, expired, and revoked keys for live auth edge-case coverage.
+	keyALiveAdmin := provisionAPIKey(tenantALive, []string{"admin"})
+	provisionKeyWithState := func(tCtx db.TenantContext, expiresAt *time.Time, revoke bool) string {
+		t.Helper()
+		plain, prefix, salt, hash, kErr := crypto.GenerateAPIKey(string(tCtx.Environment))
+		if kErr != nil {
+			t.Fatalf("GenerateAPIKey() error = %v", kErr)
+		}
+		keyID := mustID(t)
+		if txErr := db.WithTenantTx(ctx, appPool, tCtx, func(txCtx context.Context, tx pgx.Tx) error {
+			_, cErr := sqlcgen.New(tx).CreateAPIKey(txCtx, sqlcgen.CreateAPIKeyParams{
+				ID:          keyID,
+				TenantID:    tCtx.TenantID,
+				Environment: string(tCtx.Environment),
+				Name:        "State Test Key",
+				KeyPrefix:   prefix,
+				KeySalt:     salt,
+				KeyHash:     hash,
+				Scopes:      []string{"read"},
+				ExpiresAt:   expiresAt,
+			})
+			return cErr
+		}); txErr != nil {
+			t.Fatalf("CreateAPIKey() error = %v", txErr)
+		}
+		if revoke {
+			if revErr := db.WithTenantTx(ctx, appPool, tCtx, func(txCtx context.Context, tx pgx.Tx) error {
+				tag, execErr := tx.Exec(txCtx, "UPDATE public.api_keys SET revoked_at = now() WHERE id = $1", keyID)
+				if execErr != nil {
+					return execErr
+				}
+				if tag.RowsAffected() != 1 {
+					return errors.New("expected 1 api_key row to be revoked")
+				}
+				return nil
+			}); revErr != nil {
+				t.Fatalf("revoke api key: %v", revErr)
+			}
+		}
+		return plain
+	}
+	pastTime := time.Now().UTC().Add(-time.Hour)
+	keyALiveExpired := provisionKeyWithState(tenantALive, &pastTime, false)
+	keyALiveRevoked := provisionKeyWithState(tenantALive, nil, true)
+	// Same valid prefix as keyALiveRead, wrong secret suffix:
+	keyALiveWrongSecret := keyALiveRead[:len(keyALiveRead)-4] + "ZZZZ"
+
 	auth, err := api.NewPostgresKeyAuthenticator(appPool)
 	if err != nil {
 		t.Fatalf("NewPostgresKeyAuthenticator() error = %v", err)
@@ -440,17 +583,26 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 		return rec
 	}
 
-	// Scope check: ingest-only key gets 403.
+	// Auth lifecycle checks: ingest-only -> 403, expired/revoked/wrong-secret -> 401, admin -> 200.
 	if rec := callAPI("/v1/events", keyALiveIngest); rec.Code != http.StatusForbidden {
 		t.Fatalf("ingest-only key GET /v1/events status = %d, want 403", rec.Code)
 	}
+	for _, badKey := range []string{keyALiveExpired, keyALiveRevoked, keyALiveWrongSecret} {
+		if rec := callAPI("/v1/events", badKey); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("invalid/expired/revoked key GET /v1/events status = %d, want 401", rec.Code)
+		}
+	}
+	if rec := callAPI("/v1/events?limit=1", keyALiveAdmin); rec.Code != http.StatusOK {
+		t.Fatalf("admin key GET /v1/events status = %d, want 200", rec.Code)
+	}
 
-	// Cursor pagination across all 6 canonical events (limit=2 -> 3 pages, zero skips/duplicates, rollback event absent).
+	// Cursor pagination across all 14 canonical events (6 initial + 1 non-financial + 5 ooo + 2 concurrent; limit=4 -> 4 pages).
 	seenEventIDs := make(map[uuid.UUID]struct{})
+	var firstTenantAEventID uuid.UUID
 	var cursor string
 	pages := 0
 	for {
-		path := "/v1/events?limit=2"
+		path := "/v1/events?limit=4"
 		if cursor != "" {
 			path += "&cursor=" + cursor
 		}
@@ -464,6 +616,9 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 		}
 		pages++
 		for _, ev := range page.Data {
+			if firstTenantAEventID == uuid.Nil {
+				firstTenantAEventID = ev.ID
+			}
 			if _, dup := seenEventIDs[ev.ID]; dup {
 				t.Fatalf("duplicate event ID %s across cursor pages", ev.ID)
 			}
@@ -477,12 +632,71 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 		}
 		cursor = page.NextCursor
 	}
-	if len(seenEventIDs) != 6 || pages != 3 {
-		t.Fatalf("cursor pagination collected %d events across %d pages, want 6 events across 3 pages", len(seenEventIDs), pages)
+	if len(seenEventIDs) != 14 || pages != 4 {
+		t.Fatalf("cursor pagination collected %d events across %d pages, want 14 events across 4 pages", len(seenEventIDs), pages)
 	}
 
-	// Filter GET /v1/transactions for Stripe USD reversed transaction pi_syn_int_1.
-	txRec := callAPI("/v1/transactions?provider=stripe&status=reversed&currency=usd&external_object_id=pi_syn_int_1", keyALiveRead)
+	// Date-range filtering on GET /v1/events (from/to narrowing down to the single custom_hmac wire event at baseTime+60s).
+	evRangeRec := callAPI("/v1/events?from=2025-05-01T10:00:55Z&to=2025-05-01T10:01:05Z", keyALiveRead)
+	if evRangeRec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/events?from&to status = %d, body = %s", evRangeRec.Code, evRangeRec.Body.String())
+	}
+	var evRangePage ledger.EventPage
+	if uErr := json.Unmarshal(evRangeRec.Body.Bytes(), &evRangePage); uErr != nil {
+		t.Fatalf("unmarshal date-range EventPage: %v", uErr)
+	}
+	if len(evRangePage.Data) != 1 || evRangePage.Data[0].ExternalEventID != "evt_int_wire_1" {
+		t.Fatalf("date-range /v1/events returned %d events (%+v), want 1 (evt_int_wire_1)", len(evRangePage.Data), evRangePage.Data)
+	}
+
+	// Cursor pagination across all 4 projected transactions (pi_syn_int_1, wire_syn_int_99, pi_syn_ooo_comm, pi_syn_concurrent; limit=1 -> 4 pages).
+	// Note: non-financial account.updated created 0 transaction rows.
+	seenTxByObj := make(map[string]ledger.TransactionRecord)
+	txCursor := ""
+	txPages := 0
+	for {
+		path := "/v1/transactions?limit=1"
+		if txCursor != "" {
+			path += "&cursor=" + txCursor
+		}
+		rec := callAPI(path, keyALiveRead)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, body = %s", path, rec.Code, rec.Body.String())
+		}
+		var page ledger.TransactionPage
+		if uErr := json.Unmarshal(rec.Body.Bytes(), &page); uErr != nil {
+			t.Fatalf("unmarshal TransactionPage: %v", uErr)
+		}
+		txPages++
+		for _, tx := range page.Data {
+			if _, dup := seenTxByObj[tx.ExternalObjectID]; dup {
+				t.Fatalf("duplicate transaction %q across cursor pages", tx.ExternalObjectID)
+			}
+			seenTxByObj[tx.ExternalObjectID] = tx
+		}
+		if !page.HasMore {
+			break
+		}
+		txCursor = page.NextCursor
+	}
+	if len(seenTxByObj) != 4 || txPages != 4 {
+		t.Fatalf("transaction cursor pagination collected %d txs across %d pages, want 4 across 4", len(seenTxByObj), txPages)
+	}
+
+	// Verify commutative out-of-order refund.failed + dispute.won totals on pi_syn_ooo_comm!
+	oooTx := seenTxByObj["pi_syn_ooo_comm"]
+	if oooTx.AmountMinor != 8000 || oooTx.RefundedAmountMinor != 0 || oooTx.DisputedAmountMinor != 0 || oooTx.Status != "settled" {
+		t.Fatalf("out-of-order commutative totals mismatch on pi_syn_ooo_comm: %+v", oooTx)
+	}
+
+	// Verify concurrent projection on pi_syn_concurrent!
+	concTx := seenTxByObj["pi_syn_concurrent"]
+	if concTx.AmountMinor != 4500 || concTx.RefundedAmountMinor != 1200 || concTx.Status != "settled" {
+		t.Fatalf("concurrent projection mismatch on pi_syn_concurrent: %+v", concTx)
+	}
+
+	// Filter GET /v1/transactions for Stripe USD reversed transaction pi_syn_int_1 + date range.
+	txRec := callAPI("/v1/transactions?provider=stripe&status=reversed&currency=usd&external_object_id=pi_syn_int_1&from=2025-05-01T09:59:00Z&to=2025-05-01T10:00:30Z", keyALiveRead)
 	if txRec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/transactions status = %d, body = %s", txRec.Code, txRec.Body.String())
 	}
@@ -498,26 +712,61 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 		t.Fatalf("unexpected projected pi_syn_int_1 transaction: %+v", piTx)
 	}
 
-	// GET /v1/transactions/{id} and GET /v1/transactions/{id}/entries (should have 6 immutable ledger entries:
-	// pi settlement + charge settlement + charge fee + late pi auth + refund 1 + refund 2).
+	// GET /v1/transactions/{id} and cursor-paginated GET /v1/transactions/{id}/entries (limit=2 across 6 entries
+	// including equal-timestamp tie on charge.succeeded settlement + fee entries -> 3 pages, zero skips/dups!).
 	if rec := callAPI("/v1/transactions/"+piTx.ID.String(), keyALiveRead); rec.Code != http.StatusOK {
 		t.Fatalf("GET /v1/transactions/{id} status = %d", rec.Code)
 	}
-	entRec := callAPI("/v1/transactions/"+piTx.ID.String()+"/entries?limit=50", keyALiveRead)
-	if entRec.Code != http.StatusOK {
-		t.Fatalf("GET /v1/transactions/{id}/entries status = %d, body = %s", entRec.Code, entRec.Body.String())
+	seenEntryIDs := make(map[uuid.UUID]struct{})
+	entCursor := ""
+	entPages := 0
+	for {
+		path := "/v1/transactions/" + piTx.ID.String() + "/entries?limit=2"
+		if entCursor != "" {
+			path += "&cursor=" + entCursor
+		}
+		entRec := callAPI(path, keyALiveRead)
+		if entRec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, body = %s", path, entRec.Code, entRec.Body.String())
+		}
+		var entPage ledger.EntryPage
+		if uErr := json.Unmarshal(entRec.Body.Bytes(), &entPage); uErr != nil {
+			t.Fatalf("unmarshal EntryPage: %v", uErr)
+		}
+		entPages++
+		for _, e := range entPage.Data {
+			if _, dup := seenEntryIDs[e.ID]; dup {
+				t.Fatalf("duplicate ledger entry %s across cursor pages", e.ID)
+			}
+			seenEntryIDs[e.ID] = struct{}{}
+		}
+		if !entPage.HasMore {
+			break
+		}
+		entCursor = entPage.NextCursor
 	}
-	var entPage ledger.EntryPage
-	if uErr := json.Unmarshal(entRec.Body.Bytes(), &entPage); uErr != nil {
-		t.Fatalf("unmarshal EntryPage: %v", uErr)
-	}
-	if len(entPage.Data) != 6 {
-		t.Fatalf("len(pi_syn_int_1 ledger entries) = %d, want 6", len(entPage.Data))
+	if len(seenEntryIDs) != 6 || entPages != 3 {
+		t.Fatalf("entry cursor pagination collected %d entries across %d pages, want 6 across 3", len(seenEntryIDs), entPages)
 	}
 
-	// Cross-tenant and cross-environment isolation through the HTTP API:
-	// tenantA/sandbox AND tenantB/live must see 0 transactions and get 404 on tenantA/live IDs!
+	// Cross-tenant and cross-environment isolation through ALL HTTP API endpoints:
+	// tenantA/sandbox AND tenantB/live must see 0 events, 0 transactions, and get 404 on tenantA/live IDs!
 	for _, isolatedKey := range []string{keyASandboxRead, keyBLiveRead} {
+		evIsoRec := callAPI("/v1/events", isolatedKey)
+		if evIsoRec.Code != http.StatusOK {
+			t.Fatalf("isolated GET /v1/events status = %d", evIsoRec.Code)
+		}
+		var isoEvPage ledger.EventPage
+		if uErr := json.Unmarshal(evIsoRec.Body.Bytes(), &isoEvPage); uErr != nil {
+			t.Fatalf("unmarshal isolated EventPage: %v", uErr)
+		}
+		if len(isoEvPage.Data) != 0 {
+			t.Fatalf("cross-tenant/env isolation leaked %d events", len(isoEvPage.Data))
+		}
+		if getEvRec := callAPI("/v1/events/"+firstTenantAEventID.String(), isolatedKey); getEvRec.Code != http.StatusNotFound {
+			t.Fatalf("isolated GET /v1/events/{id} status = %d, want 404", getEvRec.Code)
+		}
+
 		listRec := callAPI("/v1/transactions", isolatedKey)
 		if listRec.Code != http.StatusOK {
 			t.Fatalf("isolated GET /v1/transactions status = %d", listRec.Code)
@@ -535,5 +784,37 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 		if entIsoRec := callAPI("/v1/transactions/"+piTx.ID.String()+"/entries", isolatedKey); entIsoRec.Code != http.StatusNotFound {
 			t.Fatalf("isolated GET /v1/transactions/{id}/entries status = %d, want 404", entIsoRec.Code)
 		}
+	}
+
+	// 7. PgBouncer transaction-pooler compatibility: verify SimpleProtocol=true works with PostgresQueryStore & PostgresKeyAuthenticator.
+	simplePool, err := db.NewPool(ctx, db.PoolConfig{
+		DatabaseURL:    config.Secret(os.Getenv("BAAS_TEST_APP_DATABASE_URL")),
+		SimpleProtocol: true,
+		MaxConns:       2,
+		MinConns:       1,
+	})
+	if err != nil {
+		t.Fatalf("NewPool(SimpleProtocol=true) error = %v", err)
+	}
+	defer simplePool.Close()
+
+	simpleAuth, err := api.NewPostgresKeyAuthenticator(simplePool)
+	if err != nil {
+		t.Fatalf("NewPostgresKeyAuthenticator(simplePool) error = %v", err)
+	}
+	simpleStore, err := ledger.NewPostgresQueryStore(simplePool)
+	if err != nil {
+		t.Fatalf("NewPostgresQueryStore(simplePool) error = %v", err)
+	}
+	simpleSrv := api.New(api.Options{
+		Authenticator: simpleAuth,
+		Ledger:        simpleStore,
+	})
+	simpleReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/transactions?provider=stripe&currency=USD", nil)
+	simpleReq.Header.Set("Authorization", "Bearer "+keyALiveRead)
+	simpleRec := httptest.NewRecorder()
+	simpleSrv.Router.ServeHTTP(simpleRec, simpleReq)
+	if simpleRec.Code != http.StatusOK {
+		t.Fatalf("SimpleProtocol GET /v1/transactions status = %d, body = %s", simpleRec.Code, simpleRec.Body.String())
 	}
 }

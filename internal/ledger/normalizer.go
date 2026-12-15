@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -53,8 +54,9 @@ type Normalizer struct {
 	fanOutPlanner  FanOutPlanner
 }
 
-// NewNormalizer constructs a transactional Normalizer. fanOutInserter and fanOutPlanner
-// are optional when downstream route fan-out is not yet configured.
+// NewNormalizer constructs a transactional Normalizer. fanOutPlanner is optional when
+// downstream route fan-out is not yet configured; if fanOutPlanner is non-nil,
+// fanOutInserter must also be provided so planned jobs are never silently dropped.
 func NewNormalizer(
 	pool *pgxpool.Pool,
 	registry *adapter.Registry,
@@ -66,6 +68,9 @@ func NewNormalizer(
 	}
 	if registry == nil {
 		return nil, errors.New("adapter registry must not be nil")
+	}
+	if fanOutPlanner != nil && fanOutInserter == nil {
+		return nil, errors.New("fan-out inserter must not be nil when fan-out planner is configured")
 	}
 	return &Normalizer{
 		pool:           pool,
@@ -116,10 +121,10 @@ func (n *Normalizer) NormalizeRawEvent(ctx context.Context, args queue.Normalize
 			return fmt.Errorf("load source %s: %w", rawRow.SourceID, srcErr)
 		}
 
-		provider := srcRow.Provider
-		if provider == "" {
-			provider = rawRow.Provider
+		if rawRow.Provider != srcRow.Provider {
+			return river.JobCancel(fmt.Errorf("raw_event provider %q does not match source provider %q", rawRow.Provider, srcRow.Provider))
 		}
+		provider := srcRow.Provider
 
 		headers := decodeScrubbedHeaders(rawRow.Headers)
 		normRes, normErr := n.registry.NormalizeAndValidate(txCtx, provider, adapter.NormalizeInput{
@@ -264,6 +269,9 @@ func projectTransactions(
 
 		initState, initErr := InitTransactionState(txID, provider, canonicalEventID, objEntries)
 		if initErr != nil {
+			if errors.Is(initErr, domain.ErrAmountOverflow) {
+				return river.JobCancel(fmt.Errorf("init transaction projection for %q: %w", objID, initErr))
+			}
 			return fmt.Errorf("init transaction projection for %q: %w", objID, initErr)
 		}
 
@@ -326,13 +334,36 @@ func projectTransactions(
 
 		nextState, projErr := ApplyLedgerEntries(currentState, canonicalEventID, objEntries)
 		if projErr != nil {
+			if errors.Is(projErr, domain.ErrAmountOverflow) {
+				return river.JobCancel(fmt.Errorf("apply ledger entries to transaction %q: %w", objID, projErr))
+			}
 			return fmt.Errorf("apply ledger entries to transaction %q: %w", objID, projErr)
 		}
+
+		// Recompute cumulative refund/dispute totals directly from append-only ledger_entries
+		// under the FOR UPDATE row lock so out-of-order compensating credits (e.g. refund.failed
+		// before charge.refunded, dispute.won before dispute.created) remain strictly commutative.
+		totals, totalsErr := q.ComputeTransactionCumulativeTotals(ctx, sqlcgen.ComputeTransactionCumulativeTotalsParams{
+			TenantID:         tenantCtx.TenantID,
+			Environment:      string(tenantCtx.Environment),
+			SourceID:         sourceID,
+			ExternalObjectID: objID,
+			Currency:         string(nextState.Currency),
+		})
+		if totalsErr != nil {
+			if isPostgresNumericOverflow(totalsErr) {
+				return river.JobCancel(fmt.Errorf("cumulative totals overflow for transaction %q: %w", objID, totalsErr))
+			}
+			return fmt.Errorf("compute cumulative totals for transaction %q: %w", objID, totalsErr)
+		}
+		nextState.RefundedAmountMinor = totals.RefundedAmountMinor
+		nextState.DisputedAmountMinor = totals.DisputedAmountMinor
 
 		if _, updErr := q.UpdateTransactionProjection(ctx, sqlcgen.UpdateTransactionProjectionParams{
 			ID:                   nextState.ID,
 			Direction:            string(nextState.Direction),
 			AmountMinor:          nextState.AmountMinor,
+			Currency:             string(nextState.Currency),
 			Status:               string(nextState.Status),
 			RefundedAmountMinor:  nextState.RefundedAmountMinor,
 			DisputedAmountMinor:  nextState.DisputedAmountMinor,
@@ -348,13 +379,19 @@ func projectTransactions(
 	return nil
 }
 
+func isPostgresNumericOverflow(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "22003"
+}
+
 func isDeterministicNormalizationError(err error) bool {
 	return errors.Is(err, adapter.ErrUnparseablePayload) ||
 		errors.Is(err, adapter.ErrInvalidPayload) ||
 		errors.Is(err, adapter.ErrInvalidSourceConfig) ||
 		errors.Is(err, adapter.ErrUnknownProvider) ||
 		errors.Is(err, domain.ErrInvalidCanonicalEvent) ||
-		errors.Is(err, domain.ErrInvalidLedgerEntry)
+		errors.Is(err, domain.ErrInvalidLedgerEntry) ||
+		errors.Is(err, domain.ErrAmountOverflow)
 }
 
 func decodeScrubbedHeaders(raw []byte) http.Header {

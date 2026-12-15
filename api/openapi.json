@@ -19,7 +19,9 @@
             "type": "string"
           },
           "data": {
-            "description": "Sanitized canonical event payload JSON object."
+            "additionalProperties": true,
+            "description": "Sanitized canonical event payload JSON object.",
+            "type": "object"
           },
           "environment": {
             "description": "Execution environment (sandbox or live).",
@@ -47,7 +49,9 @@
             "type": "string"
           },
           "metadata": {
-            "description": "Structured non-PII metadata JSON object."
+            "additionalProperties": true,
+            "description": "Structured non-PII metadata JSON object.",
+            "type": "object"
           },
           "occurred_at": {
             "description": "UTC timestamp when the financial event occurred.",
@@ -203,7 +207,9 @@
             "type": "string"
           },
           "metadata": {
-            "description": "Structured non-PII metadata JSON object."
+            "additionalProperties": true,
+            "description": "Structured non-PII metadata JSON object.",
+            "type": "object"
           },
           "occurred_at": {
             "description": "UTC timestamp when the financial movement occurred.",
@@ -575,7 +581,9 @@
             "type": "string"
           },
           "metadata": {
-            "description": "Structured non-PII metadata JSON object."
+            "additionalProperties": true,
+            "description": "Structured non-PII metadata JSON object.",
+            "type": "object"
           },
           "provider": {
             "description": "Webhook provider slug (e.g. stripe, custom_hmac).",

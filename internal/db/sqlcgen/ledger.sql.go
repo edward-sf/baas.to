@@ -12,6 +12,61 @@ import (
 	"github.com/google/uuid"
 )
 
+const computeTransactionCumulativeTotals = `-- name: ComputeTransactionCumulativeTotals :one
+SELECT
+  GREATEST(COALESCE(SUM(
+    CASE
+      WHEN entry_type = 'refund' AND direction = 'debit' THEN amount_minor
+      WHEN entry_type = 'refund' AND direction = 'credit' THEN -amount_minor
+      WHEN entry_type = 'transfer' AND direction = 'credit' AND (
+        status = 'reversed'
+        OR COALESCE(metadata ? 'reversal_id', false)
+        OR COALESCE(metadata ? 'reversed_total_minor', false)
+      ) THEN amount_minor
+      ELSE 0
+    END
+  ), 0), 0)::bigint AS refunded_amount_minor,
+  GREATEST(COALESCE(SUM(
+    CASE
+      WHEN entry_type = 'dispute' AND direction = 'debit' THEN amount_minor
+      WHEN entry_type = 'dispute' AND direction = 'credit' THEN -amount_minor
+      ELSE 0
+    END
+  ), 0), 0)::bigint AS disputed_amount_minor
+FROM public.ledger_entries
+WHERE tenant_id = $1
+  AND environment = $2
+  AND source_id = $3
+  AND external_object_id = $4
+  AND currency = $5::char(3)
+`
+
+type ComputeTransactionCumulativeTotalsParams struct {
+	TenantID         uuid.UUID `json:"tenant_id"`
+	Environment      string    `json:"environment"`
+	SourceID         uuid.UUID `json:"source_id"`
+	ExternalObjectID string    `json:"external_object_id"`
+	Currency         string    `json:"currency"`
+}
+
+type ComputeTransactionCumulativeTotalsRow struct {
+	RefundedAmountMinor int64 `json:"refunded_amount_minor"`
+	DisputedAmountMinor int64 `json:"disputed_amount_minor"`
+}
+
+func (q *Queries) ComputeTransactionCumulativeTotals(ctx context.Context, arg ComputeTransactionCumulativeTotalsParams) (ComputeTransactionCumulativeTotalsRow, error) {
+	row := q.db.QueryRow(ctx, computeTransactionCumulativeTotals,
+		arg.TenantID,
+		arg.Environment,
+		arg.SourceID,
+		arg.ExternalObjectID,
+		arg.Currency,
+	)
+	var i ComputeTransactionCumulativeTotalsRow
+	err := row.Scan(&i.RefundedAmountMinor, &i.DisputedAmountMinor)
+	return i, err
+}
+
 const getCanonicalEventByID = `-- name: GetCanonicalEventByID :one
 SELECT
   id,
@@ -369,94 +424,7 @@ func (q *Queries) InsertTransactionIfNotExists(ctx context.Context, arg InsertTr
 	return id, err
 }
 
-const listCanonicalEvents = `-- name: ListCanonicalEvents :many
-SELECT
-  id,
-  tenant_id,
-  environment,
-  source_id,
-  raw_event_id,
-  raw_event_created_at,
-  provider,
-  provider_event_type,
-  external_event_id,
-  event_type,
-  external_object_id,
-  occurred_at,
-  data,
-  metadata,
-  created_at
-FROM public.canonical_events
-WHERE ($1::text IS NULL OR provider = $1::text)
-  AND ($2::text IS NULL OR event_type = $2::text)
-  AND ($3::text IS NULL OR external_object_id = $3::text)
-  AND ($4::timestamptz IS NULL OR occurred_at >= $4::timestamptz)
-  AND ($5::timestamptz IS NULL OR occurred_at <= $5::timestamptz)
-  AND (
-    $6::timestamptz IS NULL
-    OR (occurred_at, id) < ($6::timestamptz, $7::uuid)
-  )
-ORDER BY occurred_at DESC, id DESC
-LIMIT $8::int
-`
-
-type ListCanonicalEventsParams struct {
-	Provider         *string    `json:"provider"`
-	EventType        *string    `json:"event_type"`
-	ExternalObjectID *string    `json:"external_object_id"`
-	FromTime         *time.Time `json:"from_time"`
-	ToTime           *time.Time `json:"to_time"`
-	CursorTime       *time.Time `json:"cursor_time"`
-	CursorID         *uuid.UUID `json:"cursor_id"`
-	PageLimit        int32      `json:"page_limit"`
-}
-
-func (q *Queries) ListCanonicalEvents(ctx context.Context, arg ListCanonicalEventsParams) ([]CanonicalEvent, error) {
-	rows, err := q.db.Query(ctx, listCanonicalEvents,
-		arg.Provider,
-		arg.EventType,
-		arg.ExternalObjectID,
-		arg.FromTime,
-		arg.ToTime,
-		arg.CursorTime,
-		arg.CursorID,
-		arg.PageLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []CanonicalEvent{}
-	for rows.Next() {
-		var i CanonicalEvent
-		if err := rows.Scan(
-			&i.ID,
-			&i.TenantID,
-			&i.Environment,
-			&i.SourceID,
-			&i.RawEventID,
-			&i.RawEventCreatedAt,
-			&i.Provider,
-			&i.ProviderEventType,
-			&i.ExternalEventID,
-			&i.EventType,
-			&i.ExternalObjectID,
-			&i.OccurredAt,
-			&i.Data,
-			&i.Metadata,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listLedgerEntriesByTransaction = `-- name: ListLedgerEntriesByTransaction :many
+const listLedgerEntriesByTransactionAfterCursor = `-- name: ListLedgerEntriesByTransactionAfterCursor :many
 SELECT
   id,
   tenant_id,
@@ -473,26 +441,29 @@ SELECT
   metadata,
   created_at
 FROM public.ledger_entries
-WHERE source_id = $1::uuid
-  AND external_object_id = $2::text
-  AND (
-    $3::timestamptz IS NULL
-    OR (occurred_at, id) < ($3::timestamptz, $4::uuid)
-  )
+WHERE tenant_id = $1
+  AND environment = $2
+  AND source_id = $3
+  AND external_object_id = $4
+  AND (occurred_at, id) < ($5::timestamptz, $6::uuid)
 ORDER BY occurred_at DESC, id DESC
-LIMIT $5::int
+LIMIT $7
 `
 
-type ListLedgerEntriesByTransactionParams struct {
-	SourceID         uuid.UUID  `json:"source_id"`
-	ExternalObjectID string     `json:"external_object_id"`
-	CursorTime       *time.Time `json:"cursor_time"`
-	CursorID         *uuid.UUID `json:"cursor_id"`
-	PageLimit        int32      `json:"page_limit"`
+type ListLedgerEntriesByTransactionAfterCursorParams struct {
+	TenantID         uuid.UUID `json:"tenant_id"`
+	Environment      string    `json:"environment"`
+	SourceID         uuid.UUID `json:"source_id"`
+	ExternalObjectID string    `json:"external_object_id"`
+	CursorTime       time.Time `json:"cursor_time"`
+	CursorID         uuid.UUID `json:"cursor_id"`
+	PageLimit        int32     `json:"page_limit"`
 }
 
-func (q *Queries) ListLedgerEntriesByTransaction(ctx context.Context, arg ListLedgerEntriesByTransactionParams) ([]LedgerEntry, error) {
-	rows, err := q.db.Query(ctx, listLedgerEntriesByTransaction,
+func (q *Queries) ListLedgerEntriesByTransactionAfterCursor(ctx context.Context, arg ListLedgerEntriesByTransactionAfterCursorParams) ([]LedgerEntry, error) {
+	rows, err := q.db.Query(ctx, listLedgerEntriesByTransactionAfterCursor,
+		arg.TenantID,
+		arg.Environment,
 		arg.SourceID,
 		arg.ExternalObjectID,
 		arg.CursorTime,
@@ -532,91 +503,69 @@ func (q *Queries) ListLedgerEntriesByTransaction(ctx context.Context, arg ListLe
 	return items, nil
 }
 
-const listTransactions = `-- name: ListTransactions :many
+const listLedgerEntriesByTransactionFirstPage = `-- name: ListLedgerEntriesByTransactionFirstPage :many
 SELECT
   id,
   tenant_id,
   environment,
   source_id,
-  provider,
+  canonical_event_id,
   external_object_id,
+  entry_type,
   direction,
   amount_minor,
   currency,
   status,
-  refunded_amount_minor,
-  disputed_amount_minor,
-  last_canonical_event_id,
-  first_occurred_at,
-  last_occurred_at,
+  occurred_at,
   metadata,
-  created_at,
-  updated_at
-FROM public.transactions
-WHERE ($1::text IS NULL OR provider = $1::text)
-  AND ($2::text IS NULL OR status = $2::text)
-  AND ($3::char(3) IS NULL OR currency = $3::char(3))
-  AND ($4::text IS NULL OR external_object_id = $4::text)
-  AND ($5::timestamptz IS NULL OR last_occurred_at >= $5::timestamptz)
-  AND ($6::timestamptz IS NULL OR last_occurred_at <= $6::timestamptz)
-  AND (
-    $7::timestamptz IS NULL
-    OR (last_occurred_at, id) < ($7::timestamptz, $8::uuid)
-  )
-ORDER BY last_occurred_at DESC, id DESC
-LIMIT $9::int
+  created_at
+FROM public.ledger_entries
+WHERE tenant_id = $1
+  AND environment = $2
+  AND source_id = $3
+  AND external_object_id = $4
+ORDER BY occurred_at DESC, id DESC
+LIMIT $5
 `
 
-type ListTransactionsParams struct {
-	Provider         *string    `json:"provider"`
-	Status           *string    `json:"status"`
-	Currency         *string    `json:"currency"`
-	ExternalObjectID *string    `json:"external_object_id"`
-	FromTime         *time.Time `json:"from_time"`
-	ToTime           *time.Time `json:"to_time"`
-	CursorTime       *time.Time `json:"cursor_time"`
-	CursorID         *uuid.UUID `json:"cursor_id"`
-	PageLimit        int32      `json:"page_limit"`
+type ListLedgerEntriesByTransactionFirstPageParams struct {
+	TenantID         uuid.UUID `json:"tenant_id"`
+	Environment      string    `json:"environment"`
+	SourceID         uuid.UUID `json:"source_id"`
+	ExternalObjectID string    `json:"external_object_id"`
+	PageLimit        int32     `json:"page_limit"`
 }
 
-func (q *Queries) ListTransactions(ctx context.Context, arg ListTransactionsParams) ([]Transaction, error) {
-	rows, err := q.db.Query(ctx, listTransactions,
-		arg.Provider,
-		arg.Status,
-		arg.Currency,
+func (q *Queries) ListLedgerEntriesByTransactionFirstPage(ctx context.Context, arg ListLedgerEntriesByTransactionFirstPageParams) ([]LedgerEntry, error) {
+	rows, err := q.db.Query(ctx, listLedgerEntriesByTransactionFirstPage,
+		arg.TenantID,
+		arg.Environment,
+		arg.SourceID,
 		arg.ExternalObjectID,
-		arg.FromTime,
-		arg.ToTime,
-		arg.CursorTime,
-		arg.CursorID,
 		arg.PageLimit,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Transaction{}
+	items := []LedgerEntry{}
 	for rows.Next() {
-		var i Transaction
+		var i LedgerEntry
 		if err := rows.Scan(
 			&i.ID,
 			&i.TenantID,
 			&i.Environment,
 			&i.SourceID,
-			&i.Provider,
+			&i.CanonicalEventID,
 			&i.ExternalObjectID,
+			&i.EntryType,
 			&i.Direction,
 			&i.AmountMinor,
 			&i.Currency,
 			&i.Status,
-			&i.RefundedAmountMinor,
-			&i.DisputedAmountMinor,
-			&i.LastCanonicalEventID,
-			&i.FirstOccurredAt,
-			&i.LastOccurredAt,
+			&i.OccurredAt,
 			&i.Metadata,
 			&i.CreatedAt,
-			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -633,13 +582,14 @@ UPDATE public.transactions
 SET
   direction = $2,
   amount_minor = $3,
-  status = $4,
-  refunded_amount_minor = $5,
-  disputed_amount_minor = $6,
-  last_canonical_event_id = $7,
-  first_occurred_at = $8,
-  last_occurred_at = $9,
-  metadata = $10,
+  currency = $4,
+  status = $5,
+  refunded_amount_minor = $6,
+  disputed_amount_minor = $7,
+  last_canonical_event_id = $8,
+  first_occurred_at = $9,
+  last_occurred_at = $10,
+  metadata = $11,
   updated_at = now()
 WHERE id = $1
 RETURNING id, updated_at
@@ -649,6 +599,7 @@ type UpdateTransactionProjectionParams struct {
 	ID                   uuid.UUID `json:"id"`
 	Direction            string    `json:"direction"`
 	AmountMinor          int64     `json:"amount_minor"`
+	Currency             string    `json:"currency"`
 	Status               string    `json:"status"`
 	RefundedAmountMinor  int64     `json:"refunded_amount_minor"`
 	DisputedAmountMinor  int64     `json:"disputed_amount_minor"`
@@ -668,6 +619,7 @@ func (q *Queries) UpdateTransactionProjection(ctx context.Context, arg UpdateTra
 		arg.ID,
 		arg.Direction,
 		arg.AmountMinor,
+		arg.Currency,
 		arg.Status,
 		arg.RefundedAmountMinor,
 		arg.DisputedAmountMinor,

@@ -86,6 +86,9 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 
 			var normalizer *ledger.Normalizer
 			workers := queue.NewWorkers(logger, func(jobCtx context.Context, args queue.NormalizeRawEventArgs) error {
+				if normalizer == nil {
+					return errors.New("ledger normalizer not initialized")
+				}
 				return normalizer.NormalizeRawEvent(jobCtx, args)
 			})
 			client, err := queue.NewWorkerClient(pool, workers, queue.Config{

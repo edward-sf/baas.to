@@ -3,6 +3,12 @@
 -- materialized transaction state projection (v0.2.0 / Issue #10).
 -- Executed by baas_migrator (table owner); runtime API and workers connect as baas_app (NOBYPASSRLS).
 
+-- Partition-safe tenant/environment-scoped unique key on raw_events (includes partition key created_at)
+-- so canonical_events can enforce tenant- and environment-scoped foreign key integrity.
+ALTER TABLE public.raw_events
+  ADD CONSTRAINT raw_events_tenant_env_key_unique
+  UNIQUE (tenant_id, environment, created_at, id);
+
 -- 1. Canonical Events: vendor-neutral normalized financial events (strictly append-only).
 -- Enforces UNIQUE (tenant_id, raw_event_id) for at-least-once River worker safety.
 CREATE TABLE public.canonical_events (
@@ -28,8 +34,8 @@ CREATE TABLE public.canonical_events (
     REFERENCES public.sources (tenant_id, environment, id)
     ON DELETE RESTRICT,
   CONSTRAINT fk_canonical_events_raw_event
-    FOREIGN KEY (raw_event_created_at, raw_event_id)
-    REFERENCES public.raw_events (created_at, id)
+    FOREIGN KEY (tenant_id, environment, raw_event_created_at, raw_event_id)
+    REFERENCES public.raw_events (tenant_id, environment, created_at, id)
     ON DELETE RESTRICT
 );
 
@@ -197,3 +203,4 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.transactions TO baas_app;
 DROP TABLE IF EXISTS public.transactions;
 DROP TABLE IF EXISTS public.ledger_entries;
 DROP TABLE IF EXISTS public.canonical_events;
+ALTER TABLE public.raw_events DROP CONSTRAINT IF EXISTS raw_events_tenant_env_key_unique;

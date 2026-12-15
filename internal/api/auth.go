@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/edward-sf/baas.to/internal/crypto"
@@ -18,6 +18,8 @@ import (
 
 // ErrUnauthorized indicates missing, malformed, unknown, revoked, expired, or mismatched API key credentials.
 var ErrUnauthorized = errors.New("unauthorized")
+
+type authenticatedAPIKeyContextKey struct{}
 
 // KeyAuthenticator verifies bearer API key credentials and resolves their tenant/environment/scope context.
 type KeyAuthenticator interface {
@@ -71,34 +73,66 @@ func (a *PostgresKeyAuthenticator) Authenticate(ctx context.Context, rawToken st
 	return authed, nil
 }
 
-func authenticateReadScope(
-	ctx context.Context,
-	auth KeyAuthenticator,
-	authHeader string,
-) (db.AuthenticatedAPIKey, error) {
-	if auth == nil {
-		return db.AuthenticatedAPIKey{}, huma.Error503ServiceUnavailable("api authentication is not configured")
-	}
+func withAuthenticatedAPIKey(ctx context.Context, key db.AuthenticatedAPIKey) context.Context {
+	return context.WithValue(ctx, authenticatedAPIKeyContextKey{}, key)
+}
 
-	token, ok := parseBearerToken(authHeader)
-	if !ok {
-		return db.AuthenticatedAPIKey{}, huma.Error401Unauthorized("missing or malformed Authorization bearer token")
-	}
+func authenticatedAPIKeyFromContext(ctx context.Context) (db.AuthenticatedAPIKey, bool) {
+	key, ok := ctx.Value(authenticatedAPIKeyContextKey{}).(db.AuthenticatedAPIKey)
+	return key, ok
+}
 
-	authed, err := auth.Authenticate(ctx, token)
-	if err != nil {
-		if errors.Is(err, ErrUnauthorized) {
-			return db.AuthenticatedAPIKey{}, huma.Error401Unauthorized("invalid or expired api key")
-		}
-		logging.FromContext(ctx).ErrorContext(ctx, "api key authentication lookup failed", slog.String("error", err.Error()))
-		return db.AuthenticatedAPIKey{}, huma.Error500InternalServerError("failed to authenticate request")
-	}
+func isLedgerReadPath(path string) bool {
+	return path == "/v1/events" || strings.HasPrefix(path, "/v1/events/") ||
+		path == "/v1/transactions" || strings.HasPrefix(path, "/v1/transactions/")
+}
 
-	if !authed.HasScope("read") {
-		return db.AuthenticatedAPIKey{}, huma.Error403Forbidden("api key lacks required scope")
-	}
+// ledgerReadAuthMiddleware enforces Bearer API key authentication and `read` scope
+// (satisfied by `read` or `admin`) on /v1/events* and /v1/transactions* before Huma
+// parses or validates path/query parameters.
+func ledgerReadAuthMiddleware(auth KeyAuthenticator) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !isLedgerReadPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
 
-	return authed, nil
+			ctx := r.Context()
+			logger := logging.FromContext(ctx)
+
+			if auth == nil {
+				writeProblem(w, logger, http.StatusServiceUnavailable, "Service Unavailable", "api authentication is not configured")
+				return
+			}
+
+			token, ok := parseBearerToken(r.Header.Get("Authorization"))
+			if !ok {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="baas.to"`)
+				writeProblem(w, logger, http.StatusUnauthorized, "Unauthorized", "missing or malformed Authorization bearer token")
+				return
+			}
+
+			authed, err := auth.Authenticate(ctx, token)
+			if err != nil {
+				if errors.Is(err, ErrUnauthorized) {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="baas.to"`)
+					writeProblem(w, logger, http.StatusUnauthorized, "Unauthorized", "invalid or expired api key")
+					return
+				}
+				logger.ErrorContext(ctx, "api key authentication lookup failed", slog.String("error", err.Error()))
+				writeProblem(w, logger, http.StatusInternalServerError, "Internal Server Error", "failed to authenticate request")
+				return
+			}
+
+			if !authed.HasScope("read") {
+				writeProblem(w, logger, http.StatusForbidden, "Forbidden", "api key lacks required scope")
+				return
+			}
+
+			next.ServeHTTP(w, r.WithContext(withAuthenticatedAPIKey(ctx, authed)))
+		})
+	}
 }
 
 func parseBearerToken(header string) (string, bool) {

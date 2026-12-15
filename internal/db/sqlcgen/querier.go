@@ -12,6 +12,7 @@ import (
 
 type Querier interface {
 	ClearSecondarySourceSecret(ctx context.Context, id uuid.UUID) (ClearSecondarySourceSecretRow, error)
+	ComputeTransactionCumulativeTotals(ctx context.Context, arg ComputeTransactionCumulativeTotalsParams) (ComputeTransactionCumulativeTotalsRow, error)
 	CreateAPIKey(ctx context.Context, arg CreateAPIKeyParams) (CreateAPIKeyRow, error)
 	CreateSource(ctx context.Context, arg CreateSourceParams) (CreateSourceRow, error)
 	CreateTenant(ctx context.Context, arg CreateTenantParams) (Tenant, error)
@@ -30,11 +31,10 @@ type Querier interface {
 	InsertRawEventDedup(ctx context.Context, arg InsertRawEventDedupParams) (InsertRawEventDedupRow, error)
 	InsertTransactionIfNotExists(ctx context.Context, arg InsertTransactionIfNotExistsParams) (uuid.UUID, error)
 	ListAPIKeys(ctx context.Context) ([]ListAPIKeysRow, error)
-	ListCanonicalEvents(ctx context.Context, arg ListCanonicalEventsParams) ([]CanonicalEvent, error)
-	ListLedgerEntriesByTransaction(ctx context.Context, arg ListLedgerEntriesByTransactionParams) ([]LedgerEntry, error)
+	ListLedgerEntriesByTransactionAfterCursor(ctx context.Context, arg ListLedgerEntriesByTransactionAfterCursorParams) ([]LedgerEntry, error)
+	ListLedgerEntriesByTransactionFirstPage(ctx context.Context, arg ListLedgerEntriesByTransactionFirstPageParams) ([]LedgerEntry, error)
 	ListRawEvents(ctx context.Context, limit int32) ([]ListRawEventsRow, error)
 	ListSources(ctx context.Context) ([]ListSourcesRow, error)
-	ListTransactions(ctx context.Context, arg ListTransactionsParams) ([]Transaction, error)
 	RevokeAPIKey(ctx context.Context, id uuid.UUID) (RevokeAPIKeyRow, error)
 	RotateSourceSecrets(ctx context.Context, arg RotateSourceSecretsParams) (RotateSourceSecretsRow, error)
 	UpdateTransactionProjection(ctx context.Context, arg UpdateTransactionProjectionParams) (UpdateTransactionProjectionRow, error)

@@ -77,6 +77,7 @@ func New(opts Options) *Server {
 
 	r := chi.NewRouter()
 	r.Use(requestContextAndLoggingMiddleware(logger))
+	r.Use(ledgerReadAuthMiddleware(opts.Authenticator))
 
 	humaCfg := huma.DefaultConfig(APITitle, APIVersion)
 	humaCfg.Info.Description = "Open-source financial webhook hub with zero-drop Postgres ingestion, canonical ledger recording, and SSRF-safe fan-out routing."
@@ -90,7 +91,7 @@ func New(opts Options) *Server {
 
 	s.registerSystemRoutes(opts.Readiness)
 	s.registerIngestRoute(opts.Ingester, opts.MaxIngestBodyBytes)
-	s.registerLedgerRoutes(opts.Authenticator, opts.Ledger)
+	s.registerLedgerRoutes(opts.Ledger)
 
 	return s
 }

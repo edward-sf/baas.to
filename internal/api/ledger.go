@@ -21,7 +21,6 @@ const bearerSecuritySchemeName = "bearerAuth"
 
 // ListEventsInput defines query parameters for GET /v1/events.
 type ListEventsInput struct {
-	Authorization    string `header:"Authorization" hidden:"true"`
 	Provider         string `query:"provider" doc:"Filter by webhook provider slug (e.g. stripe, custom_hmac)."`
 	EventType        string `query:"event_type" doc:"Filter by canonical event type (e.g. payment.succeeded)."`
 	ExternalObjectID string `query:"external_object_id" doc:"Filter by correlated provider object identifier."`
@@ -38,8 +37,7 @@ type ListEventsOutput struct {
 
 // GetEventInput defines path parameters for GET /v1/events/{id}.
 type GetEventInput struct {
-	Authorization string `header:"Authorization" hidden:"true"`
-	ID            string `path:"id" format:"uuid" doc:"Canonical event UUIDv7 identifier."`
+	ID string `path:"id" format:"uuid" doc:"Canonical event UUIDv7 identifier."`
 }
 
 // GetEventOutput is the response envelope for GET /v1/events/{id}.
@@ -49,7 +47,6 @@ type GetEventOutput struct {
 
 // ListTransactionsInput defines query parameters for GET /v1/transactions.
 type ListTransactionsInput struct {
-	Authorization    string `header:"Authorization" hidden:"true"`
 	Provider         string `query:"provider" doc:"Filter by webhook provider slug (e.g. stripe, custom_hmac)."`
 	Status           string `query:"status" enum:"pending,authorized,captured,settled,failed,canceled,reversed" doc:"Filter by projected transaction status."`
 	Currency         string `query:"currency" minLength:"3" maxLength:"3" doc:"Filter by ISO-4217 3-letter currency code (e.g. USD, EUR, JPY)."`
@@ -67,8 +64,7 @@ type ListTransactionsOutput struct {
 
 // GetTransactionInput defines path parameters for GET /v1/transactions/{id}.
 type GetTransactionInput struct {
-	Authorization string `header:"Authorization" hidden:"true"`
-	ID            string `path:"id" format:"uuid" doc:"Transaction UUIDv7 identifier."`
+	ID string `path:"id" format:"uuid" doc:"Transaction UUIDv7 identifier."`
 }
 
 // GetTransactionOutput is the response envelope for GET /v1/transactions/{id}.
@@ -78,10 +74,9 @@ type GetTransactionOutput struct {
 
 // ListTransactionEntriesInput defines path and pagination parameters for GET /v1/transactions/{id}/entries.
 type ListTransactionEntriesInput struct {
-	Authorization string `header:"Authorization" hidden:"true"`
-	ID            string `path:"id" format:"uuid" doc:"Transaction UUIDv7 identifier."`
-	Cursor        string `query:"cursor" doc:"Opaque pagination cursor returned by a previous response."`
-	Limit         int    `query:"limit" minimum:"1" maximum:"100" default:"50" doc:"Maximum number of ledger entries to return (1..100)."`
+	ID     string `path:"id" format:"uuid" doc:"Transaction UUIDv7 identifier."`
+	Cursor string `query:"cursor" doc:"Opaque pagination cursor returned by a previous response."`
+	Limit  int    `query:"limit" minimum:"1" maximum:"100" default:"50" doc:"Maximum number of ledger entries to return (1..100)."`
 }
 
 // ListTransactionEntriesOutput is the response envelope for GET /v1/transactions/{id}/entries.
@@ -89,7 +84,7 @@ type ListTransactionEntriesOutput struct {
 	Body ledger.EntryPage
 }
 
-func (s *Server) registerLedgerRoutes(auth KeyAuthenticator, store ledger.QueryStore) {
+func (s *Server) registerLedgerRoutes(store ledger.QueryStore) {
 	spec := s.Huma.OpenAPI()
 	if spec.Components == nil {
 		spec.Components = &huma.Components{}
@@ -116,11 +111,11 @@ func (s *Server) registerLedgerRoutes(auth KeyAuthenticator, store ledger.QueryS
 		Description: "Returns a cursor-paginated list of immutable normalized canonical events scoped to the authenticated tenant and environment.",
 		Tags:        []string{"events"},
 		Security:    bearerSecurity,
-		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *ListEventsInput) (*ListEventsOutput, error) {
-		authed, authErr := authenticateReadScope(ctx, auth, input.Authorization)
-		if authErr != nil {
-			return nil, authErr
+		authed, ok := authenticatedAPIKeyFromContext(ctx)
+		if !ok {
+			return nil, huma.Error401Unauthorized("missing authenticated api key context")
 		}
 		if store == nil {
 			return nil, huma.Error503ServiceUnavailable("ledger query store is not configured")
@@ -147,11 +142,11 @@ func (s *Server) registerLedgerRoutes(auth KeyAuthenticator, store ledger.QueryS
 		Description: "Fetches a single immutable normalized canonical event scoped to the authenticated tenant and environment.",
 		Tags:        []string{"events"},
 		Security:    bearerSecurity,
-		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *GetEventInput) (*GetEventOutput, error) {
-		authed, authErr := authenticateReadScope(ctx, auth, input.Authorization)
-		if authErr != nil {
-			return nil, authErr
+		authed, ok := authenticatedAPIKeyFromContext(ctx)
+		if !ok {
+			return nil, huma.Error401Unauthorized("missing authenticated api key context")
 		}
 		if store == nil {
 			return nil, huma.Error503ServiceUnavailable("ledger query store is not configured")
@@ -181,11 +176,11 @@ func (s *Server) registerLedgerRoutes(auth KeyAuthenticator, store ledger.QueryS
 		Description: "Returns a cursor-paginated list of materialized transaction state projections with exact int64 minor-unit totals.",
 		Tags:        []string{"transactions"},
 		Security:    bearerSecurity,
-		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *ListTransactionsInput) (*ListTransactionsOutput, error) {
-		authed, authErr := authenticateReadScope(ctx, auth, input.Authorization)
-		if authErr != nil {
-			return nil, authErr
+		authed, ok := authenticatedAPIKeyFromContext(ctx)
+		if !ok {
+			return nil, huma.Error401Unauthorized("missing authenticated api key context")
 		}
 		if store == nil {
 			return nil, huma.Error503ServiceUnavailable("ledger query store is not configured")
@@ -212,11 +207,11 @@ func (s *Server) registerLedgerRoutes(auth KeyAuthenticator, store ledger.QueryS
 		Description: "Fetches the current monotonic state projection of a single transaction scoped to the authenticated tenant and environment.",
 		Tags:        []string{"transactions"},
 		Security:    bearerSecurity,
-		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *GetTransactionInput) (*GetTransactionOutput, error) {
-		authed, authErr := authenticateReadScope(ctx, auth, input.Authorization)
-		if authErr != nil {
-			return nil, authErr
+		authed, ok := authenticatedAPIKeyFromContext(ctx)
+		if !ok {
+			return nil, huma.Error401Unauthorized("missing authenticated api key context")
 		}
 		if store == nil {
 			return nil, huma.Error503ServiceUnavailable("ledger query store is not configured")
@@ -246,11 +241,11 @@ func (s *Server) registerLedgerRoutes(auth KeyAuthenticator, store ledger.QueryS
 		Description: "Returns a cursor-paginated audit trail of append-only ledger entries belonging to a projected transaction.",
 		Tags:        []string{"transactions"},
 		Security:    bearerSecurity,
-		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}, func(ctx context.Context, input *ListTransactionEntriesInput) (*ListTransactionEntriesOutput, error) {
-		authed, authErr := authenticateReadScope(ctx, auth, input.Authorization)
-		if authErr != nil {
-			return nil, authErr
+		authed, ok := authenticatedAPIKeyFromContext(ctx)
+		if !ok {
+			return nil, huma.Error401Unauthorized("missing authenticated api key context")
 		}
 		if store == nil {
 			return nil, huma.Error503ServiceUnavailable("ledger query store is not configured")

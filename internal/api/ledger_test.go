@@ -3,7 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,10 +18,14 @@ import (
 )
 
 type stubAuth struct {
-	keys map[string]db.AuthenticatedAPIKey
+	keys      map[string]db.AuthenticatedAPIKey
+	returnErr error
 }
 
 func (s stubAuth) Authenticate(_ context.Context, rawToken string) (db.AuthenticatedAPIKey, error) {
+	if s.returnErr != nil {
+		return db.AuthenticatedAPIKey{}, s.returnErr
+	}
 	k, ok := s.keys[rawToken]
 	if !ok {
 		return db.AuthenticatedAPIKey{}, ErrUnauthorized
@@ -101,6 +105,7 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 	now := time.Date(2025, 4, 1, 12, 0, 0, 0, time.UTC)
 
 	readToken := "baas_live_syn12345_syntheticsecretreadtokenvalue"
+	adminToken := "baas_live_synadmin_syntheticsecretadmintokenval"
 	ingestOnlyToken := "baas_live_syn67890_syntheticsecretingestonlytoken"
 
 	store := &stubLedgerStore{
@@ -118,8 +123,8 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 				EventType:         "payment.succeeded",
 				ExternalObjectID:  "pi_syn_api_1",
 				OccurredAt:        now,
-				Data:              json.RawMessage(`{"amount_minor":2500}`),
-				Metadata:          json.RawMessage(`{}`),
+				Data:              ledger.JSONObject(`{"amount_minor":2500}`),
+				Metadata:          ledger.JSONObject(`{}`),
 				CreatedAt:         now,
 			},
 		},
@@ -140,7 +145,7 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 				LastCanonicalEventID: eventID,
 				FirstOccurredAt:      now,
 				LastOccurredAt:       now,
-				Metadata:             json.RawMessage(`{}`),
+				Metadata:             ledger.JSONObject(`{}`),
 				CreatedAt:            now,
 				UpdatedAt:            now,
 			},
@@ -160,7 +165,7 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 					Currency:         "USD",
 					Status:           "settled",
 					OccurredAt:       now,
-					Metadata:         json.RawMessage(`{}`),
+					Metadata:         ledger.JSONObject(`{}`),
 					CreatedAt:        now,
 				},
 			},
@@ -176,6 +181,12 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 					TenantID:    tenantID,
 					Environment: db.EnvLive,
 					Scopes:      []string{"read"},
+				},
+				adminToken: {
+					APIKeyID:    uuid.Must(uuid.NewV7()),
+					TenantID:    tenantID,
+					Environment: db.EnvLive,
+					Scopes:      []string{"admin"},
 				},
 				ingestOnlyToken: {
 					APIKeyID:    uuid.Must(uuid.NewV7()),
@@ -199,14 +210,36 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 	}
 
 	// 1. Auth failures: missing token -> 401, unknown token -> 401, ingest-only scope -> 403.
-	if r := doReq("/v1/events", ""); r.Code != http.StatusUnauthorized {
-		t.Fatalf("missing auth status = %d, want 401", r.Code)
+	if r := doReq("/v1/events", ""); r.Code != http.StatusUnauthorized || r.Header().Get("WWW-Authenticate") == "" {
+		t.Fatalf("missing auth status = %d, www-auth = %q, want 401 with WWW-Authenticate", r.Code, r.Header().Get("WWW-Authenticate"))
 	}
 	if r := doReq("/v1/events", "baas_live_unknown_secretvalue1234"); r.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown key status = %d, want 401", r.Code)
 	}
 	if r := doReq("/v1/transactions", ingestOnlyToken); r.Code != http.StatusForbidden {
 		t.Fatalf("ingest-only key status = %d, want 403", r.Code)
+	}
+
+	// 1b. Auth MUST execute BEFORE Huma 422 schema validation on malformed path/query parameters.
+	for _, malformedPath := range []string{
+		"/v1/events/not-a-uuid",
+		"/v1/events?limit=999",
+		"/v1/transactions?status=bogus",
+		"/v1/transactions/not-a-uuid",
+		"/v1/transactions/not-a-uuid/entries?limit=0",
+	} {
+		rec := doReq(malformedPath, "")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated GET %s status = %d, want 401 before Huma 422 validation (body=%s)", malformedPath, rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/problem+json") {
+			t.Fatalf("unauthenticated GET %s Content-Type = %q, want application/problem+json", malformedPath, ct)
+		}
+	}
+
+	// 1c. Admin scope satisfies read access.
+	if r := doReq("/v1/events", adminToken); r.Code != http.StatusOK {
+		t.Fatalf("admin-scope GET /v1/events status = %d, want 200", r.Code)
 	}
 
 	// 2. Valid GET /v1/events with filters + GET /v1/events/{id} + 404.
@@ -247,7 +280,7 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 		t.Fatalf("GET /v1/transactions/{missing}/entries status = %d, want 404", missingEntRec.Code)
 	}
 
-	// 4. Filter/cursor/date-range validation errors return 400/422.
+	// 4. Filter/cursor/date-range semantic validation errors return 400; schema violations return 422 once authenticated.
 	for _, badPath := range []string{
 		"/v1/events?provider=BAD_SLUG",
 		"/v1/events?event_type=NOTVALID",
@@ -260,22 +293,63 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 			t.Fatalf("GET %s status = %d, want 400 (body=%s)", badPath, badRec.Code, badRec.Body.String())
 		}
 	}
+	if rec422 := doReq("/v1/events/not-a-uuid", readToken); rec422.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("authenticated GET /v1/events/not-a-uuid status = %d, want 422", rec422.Code)
+	}
 
-	// 5. Unconfigured authenticator/store fails closed with 503.
+	// 5. Unconfigured authenticator fails closed with 503 even on malformed paths; auth DB error returns 500.
 	unconfigured := New(Options{Logger: logger})
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/events", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/events/not-a-uuid", nil)
 	req.Header.Set("Authorization", "Bearer "+readToken)
 	rec503 := httptest.NewRecorder()
 	unconfigured.Router.ServeHTTP(rec503, req)
 	if rec503.Code != http.StatusServiceUnavailable {
-		t.Fatalf("unconfigured GET /v1/events status = %d, want 503", rec503.Code)
+		t.Fatalf("unconfigured GET /v1/events/not-a-uuid status = %d, want 503", rec503.Code)
+	}
+
+	errAuthSrv := New(Options{
+		Logger:        logger,
+		Authenticator: stubAuth{returnErr: errors.New("db unavailable")},
+		Ledger:        store,
+	})
+	req500 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/events", nil)
+	req500.Header.Set("Authorization", "Bearer "+readToken)
+	rec500 := httptest.NewRecorder()
+	errAuthSrv.Router.ServeHTTP(rec500, req500)
+	if rec500.Code != http.StatusInternalServerError {
+		t.Fatalf("auth DB error status = %d, want 500", rec500.Code)
 	}
 
 	// 6. Verify bearer tokens never leak into structured logs.
 	logs := logBuf.String()
-	for _, secretTok := range []string{readToken, ingestOnlyToken, "syntheticsecretreadtokenvalue"} {
+	for _, secretTok := range []string{readToken, adminToken, ingestOnlyToken, "syntheticsecretreadtokenvalue"} {
 		if strings.Contains(logs, secretTok) {
 			t.Fatalf("API key token %q leaked into structured logs: %s", secretTok, logs)
+		}
+	}
+}
+
+func TestParseBearerTokenEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		header string
+		want   string
+		ok     bool
+	}{
+		{header: "Bearer tok123", want: "tok123", ok: true},
+		{header: "bearer   tok123  ", want: "tok123", ok: true},
+		{header: "BEARER baas_live_abc_def", want: "baas_live_abc_def", ok: true},
+		{header: "", want: "", ok: false},
+		{header: "Bearer ", want: "", ok: false},
+		{header: "Basic dXNlcjpwYXNz", want: "", ok: false},
+		{header: "Bearer two parts", want: "", ok: false},
+		{header: "Bearer tok\twith\ttab", want: "", ok: false},
+		{header: "Bearer tok\r\nnewline", want: "", ok: false},
+	} {
+		got, ok := parseBearerToken(tc.header)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parseBearerToken(%q) = (%q, %v), want (%q, %v)", tc.header, got, ok, tc.want, tc.ok)
 		}
 	}
 }
