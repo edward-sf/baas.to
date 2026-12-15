@@ -197,7 +197,7 @@ func TestRLSIntegration_ForceRLSAndMigrationRoundTrip(t *testing.T) {
 		t.Fatalf("MigrateUp() after down error = %v", err)
 	}
 
-	tables := []string{"tenants", "api_keys", "sources", "raw_event_dedup", "raw_events"}
+	tables := []string{"tenants", "api_keys", "sources", "raw_event_dedup", "raw_events", "canonical_events", "ledger_entries", "transactions"}
 	for _, table := range tables {
 		var rlsEnabled, rlsForced bool
 		if err := pools.migrator.QueryRow(ctx, `
@@ -644,7 +644,7 @@ func TestRLSIntegration_AppendOnlyDedupAndRiverTx(t *testing.T) {
 	_, ownerDeleteErr := pools.migrator.Exec(ctx, "DELETE FROM public.raw_events WHERE id = $1", rawID)
 	assertPGErrorCode(t, ownerDeleteErr, "55000", "DELETE raw_events as baas_migrator (append-only trigger)")
 
-	_, ownerTruncateErr := pools.migrator.Exec(ctx, "TRUNCATE public.raw_events")
+	_, ownerTruncateErr := pools.migrator.Exec(ctx, "TRUNCATE public.raw_events CASCADE")
 	assertPGErrorCode(t, ownerTruncateErr, "55000", "TRUNCATE raw_events as baas_migrator (append-only trigger)")
 }
 

@@ -53,6 +53,52 @@ func (q *Queries) GetRawEventByID(ctx context.Context, id uuid.UUID) (RawEvent, 
 	return i, err
 }
 
+const getRawEventByKey = `-- name: GetRawEventByKey :one
+SELECT
+  id,
+  created_at,
+  tenant_id,
+  environment,
+  source_id,
+  external_event_id,
+  provider,
+  provider_event_type,
+  headers,
+  payload,
+  payload_sha256,
+  content_type,
+  request_id
+FROM public.raw_events
+WHERE created_at = $1 AND id = $2
+LIMIT 1
+`
+
+type GetRawEventByKeyParams struct {
+	CreatedAt time.Time `json:"created_at"`
+	ID        uuid.UUID `json:"id"`
+}
+
+func (q *Queries) GetRawEventByKey(ctx context.Context, arg GetRawEventByKeyParams) (RawEvent, error) {
+	row := q.db.QueryRow(ctx, getRawEventByKey, arg.CreatedAt, arg.ID)
+	var i RawEvent
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.TenantID,
+		&i.Environment,
+		&i.SourceID,
+		&i.ExternalEventID,
+		&i.Provider,
+		&i.ProviderEventType,
+		&i.Headers,
+		&i.Payload,
+		&i.PayloadSha256,
+		&i.ContentType,
+		&i.RequestID,
+	)
+	return i, err
+}
+
 const getRawEventDedup = `-- name: GetRawEventDedup :one
 SELECT
   tenant_id,

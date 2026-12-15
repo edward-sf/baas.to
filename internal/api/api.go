@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/edward-sf/baas.to/internal/config"
+	"github.com/edward-sf/baas.to/internal/ledger"
 	"github.com/edward-sf/baas.to/internal/logging"
 )
 
@@ -20,7 +21,7 @@ const (
 	// APITitle is the OpenAPI 3.1 document title.
 	APITitle = "baas.to API"
 	// APIVersion is the stable OpenAPI specification version.
-	APIVersion = "0.1.0"
+	APIVersion = "0.2.0"
 )
 
 // ReadinessChecker verifies whether backend dependencies (e.g., PostgreSQL, optional Valkey/Redis)
@@ -42,6 +43,8 @@ type Options struct {
 	Logger             *slog.Logger
 	Readiness          ReadinessChecker
 	Ingester           Ingester
+	Authenticator      KeyAuthenticator
+	Ledger             ledger.QueryStore
 	MaxIngestBodyBytes int64
 }
 
@@ -74,6 +77,7 @@ func New(opts Options) *Server {
 
 	r := chi.NewRouter()
 	r.Use(requestContextAndLoggingMiddleware(logger))
+	r.Use(ledgerReadAuthMiddleware(opts.Authenticator))
 
 	humaCfg := huma.DefaultConfig(APITitle, APIVersion)
 	humaCfg.Info.Description = "Open-source financial webhook hub with zero-drop Postgres ingestion, canonical ledger recording, and SSRF-safe fan-out routing."
@@ -87,6 +91,7 @@ func New(opts Options) *Server {
 
 	s.registerSystemRoutes(opts.Readiness)
 	s.registerIngestRoute(opts.Ingester, opts.MaxIngestBodyBytes)
+	s.registerLedgerRoutes(opts.Ledger)
 
 	return s
 }

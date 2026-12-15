@@ -26,6 +26,41 @@ type ApiKey struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
+type CanonicalEvent struct {
+	ID                uuid.UUID `json:"id"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	Environment       string    `json:"environment"`
+	SourceID          uuid.UUID `json:"source_id"`
+	RawEventID        uuid.UUID `json:"raw_event_id"`
+	RawEventCreatedAt time.Time `json:"raw_event_created_at"`
+	Provider          string    `json:"provider"`
+	ProviderEventType string    `json:"provider_event_type"`
+	ExternalEventID   string    `json:"external_event_id"`
+	EventType         string    `json:"event_type"`
+	ExternalObjectID  string    `json:"external_object_id"`
+	OccurredAt        time.Time `json:"occurred_at"`
+	Data              []byte    `json:"data"`
+	Metadata          []byte    `json:"metadata"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+type LedgerEntry struct {
+	ID               uuid.UUID `json:"id"`
+	TenantID         uuid.UUID `json:"tenant_id"`
+	Environment      string    `json:"environment"`
+	SourceID         uuid.UUID `json:"source_id"`
+	CanonicalEventID uuid.UUID `json:"canonical_event_id"`
+	ExternalObjectID string    `json:"external_object_id"`
+	EntryType        string    `json:"entry_type"`
+	Direction        string    `json:"direction"`
+	AmountMinor      int64     `json:"amount_minor"`
+	Currency         string    `json:"currency"`
+	Status           string    `json:"status"`
+	OccurredAt       time.Time `json:"occurred_at"`
+	Metadata         []byte    `json:"metadata"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
 type RawEvent struct {
 	ID                uuid.UUID `json:"id"`
 	CreatedAt         time.Time `json:"created_at"`
@@ -76,4 +111,25 @@ type Tenant struct {
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type Transaction struct {
+	ID                   uuid.UUID `json:"id"`
+	TenantID             uuid.UUID `json:"tenant_id"`
+	Environment          string    `json:"environment"`
+	SourceID             uuid.UUID `json:"source_id"`
+	Provider             string    `json:"provider"`
+	ExternalObjectID     string    `json:"external_object_id"`
+	Direction            string    `json:"direction"`
+	AmountMinor          int64     `json:"amount_minor"`
+	Currency             string    `json:"currency"`
+	Status               string    `json:"status"`
+	RefundedAmountMinor  int64     `json:"refunded_amount_minor"`
+	DisputedAmountMinor  int64     `json:"disputed_amount_minor"`
+	LastCanonicalEventID uuid.UUID `json:"last_canonical_event_id"`
+	FirstOccurredAt      time.Time `json:"first_occurred_at"`
+	LastOccurredAt       time.Time `json:"last_occurred_at"`
+	Metadata             []byte    `json:"metadata"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }

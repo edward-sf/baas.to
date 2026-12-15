@@ -15,6 +15,10 @@ import (
 // Never rename persisted JobArgs.Kind() values once deployed.
 const NormalizeRawEventKind = "ingest.normalize_raw_event"
 
+// DeliverEventKind is the stable persisted River job kind for outbound canonical event fan-out delivery.
+// Never rename persisted JobArgs.Kind() values once deployed.
+const DeliverEventKind = "routing.deliver_event"
+
 // NormalizeRawEventArgs identifies a persisted raw_events row ready for
 // canonical financial normalization and ledger projection.
 type NormalizeRawEventArgs struct {
@@ -32,15 +36,31 @@ func (NormalizeRawEventArgs) Kind() string {
 	return NormalizeRawEventKind
 }
 
-// NormalizeRawEventWorker is the baseline v0.1.0 normalization worker.
-// Phase 2 (v0.2.0) extends this worker to invoke provider adapters and write
-// canonical_events, ledger_entries, and projected transactions.
-type NormalizeRawEventWorker struct {
-	river.WorkerDefaults[NormalizeRawEventArgs]
-	Logger *slog.Logger
+// DeliverEventArgs identifies a canonical event and destination route scheduled for
+// outbound webhook fan-out delivery (enqueued transactionally via river.InsertManyTx).
+type DeliverEventArgs struct {
+	TenantID         uuid.UUID `json:"tenant_id"`
+	Environment      string    `json:"environment"`
+	CanonicalEventID uuid.UUID `json:"canonical_event_id"`
+	RouteID          uuid.UUID `json:"route_id"`
+	RequestID        string    `json:"request_id,omitempty"`
 }
 
-// Work acknowledges receipt of the durably queued raw event with structured trace logging.
+// Kind implements river.JobArgs.
+func (DeliverEventArgs) Kind() string {
+	return DeliverEventKind
+}
+
+// NormalizeRawEventWorker executes raw webhook normalization, append-only ledger
+// recording, atomic transaction projection, and transactional fan-out enqueueing.
+type NormalizeRawEventWorker struct {
+	river.WorkerDefaults[NormalizeRawEventArgs]
+	Logger  *slog.Logger
+	Handler func(ctx context.Context, args NormalizeRawEventArgs) error
+}
+
+// Work processes a durably queued raw event with structured trace logging.
+// When Handler is nil (baseline unit/zero-drop tests), it acknowledges receipt cleanly.
 func (w NormalizeRawEventWorker) Work(ctx context.Context, job *river.Job[NormalizeRawEventArgs]) error {
 	args := job.Args
 	logger := w.Logger
@@ -52,6 +72,12 @@ func (w NormalizeRawEventWorker) Work(ctx context.Context, job *river.Job[Normal
 		logger = logger.With(slog.String("request_id", args.RequestID))
 	}
 	ctx = logging.WithLogger(ctx, logger)
+
+	if w.Handler != nil {
+		if err := w.Handler(ctx, args); err != nil {
+			return err
+		}
+	}
 
 	logger.InfoContext(ctx, "normalization job processed",
 		slog.String("tenant_id", args.TenantID.String()),

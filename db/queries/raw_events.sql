@@ -69,6 +69,25 @@ FROM public.raw_events
 WHERE id = $1
 LIMIT 1;
 
+-- name: GetRawEventByKey :one
+SELECT
+  id,
+  created_at,
+  tenant_id,
+  environment,
+  source_id,
+  external_event_id,
+  provider,
+  provider_event_type,
+  headers,
+  payload,
+  payload_sha256,
+  content_type,
+  request_id
+FROM public.raw_events
+WHERE created_at = $1 AND id = $2
+LIMIT 1;
+
 -- name: ListRawEvents :many
 SELECT
   id,

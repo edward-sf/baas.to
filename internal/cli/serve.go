@@ -19,6 +19,7 @@ import (
 	"github.com/edward-sf/baas.to/internal/crypto"
 	"github.com/edward-sf/baas.to/internal/db"
 	"github.com/edward-sf/baas.to/internal/ingest"
+	"github.com/edward-sf/baas.to/internal/ledger"
 	"github.com/edward-sf/baas.to/internal/probe"
 	"github.com/edward-sf/baas.to/internal/queue"
 )
@@ -48,10 +49,12 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 			defer stop()
 
 			var (
-				pool         *pgxpool.Pool
-				readiness    api.ReadinessChecker
-				ingester     api.Ingester
-				redisChecker *probe.RedisChecker
+				pool          *pgxpool.Pool
+				readiness     api.ReadinessChecker
+				ingester      api.Ingester
+				authenticator api.KeyAuthenticator
+				ledgerStore   ledger.QueryStore
+				redisChecker  *probe.RedisChecker
 			)
 
 			// Validate BAAS_REDIS_URL on startup regardless of whether BAAS_DATABASE_URL is configured.
@@ -73,6 +76,15 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 					return fmt.Errorf("connect database: %w", err)
 				}
 				defer pool.Close()
+
+				authenticator, err = api.NewPostgresKeyAuthenticator(pool)
+				if err != nil {
+					return fmt.Errorf("init api key authenticator: %w", err)
+				}
+				ledgerStore, err = ledger.NewPostgresQueryStore(pool)
+				if err != nil {
+					return fmt.Errorf("init ledger query store: %w", err)
+				}
 
 				// Insert-only River client (Queues: nil) keeps API nodes PgBouncer-safe.
 				riverClient, riverErr := queue.NewInsertOnlyClient(pool, queue.Config{
@@ -132,6 +144,8 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 				Logger:             logger,
 				Readiness:          readiness,
 				Ingester:           ingester,
+				Authenticator:      authenticator,
+				Ledger:             ledgerStore,
 				MaxIngestBodyBytes: cfg.MaxIngestBodyBytes,
 			})
 			httpServer := api.NewHTTPServer(cfg.HTTPAddr, apiServer.Router, cfg, logger)
