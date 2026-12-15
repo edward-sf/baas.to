@@ -1,0 +1,22 @@
+{
+  "id": "evt_syn_rf_failed_35",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689940,
+  "livemode": true,
+  "type": "refund.failed",
+  "data": {
+    "object": {
+      "id": "re_syn_fail_035",
+      "object": "refund",
+      "amount": 1500,
+      "currency": "usd",
+      "charge": "ch_syn_001",
+      "payment_intent": "pi_syn_001",
+      "reason": "requested_by_customer",
+      "failure_reason": "expired_or_canceled_card",
+      "status": "failed",
+      "created": 1735689940
+    }
+  }
+}

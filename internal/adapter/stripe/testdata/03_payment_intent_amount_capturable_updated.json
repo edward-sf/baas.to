@@ -1,0 +1,20 @@
+{
+  "id": "evt_syn_pi_auth_03",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689620,
+  "livemode": false,
+  "type": "payment_intent.amount_capturable_updated",
+  "data": {
+    "object": {
+      "id": "pi_syn_001",
+      "object": "payment_intent",
+      "amount": 5000,
+      "amount_capturable": 4800,
+      "amount_received": 0,
+      "currency": "usd",
+      "status": "requires_capture",
+      "created": 1735689620
+    }
+  }
+}

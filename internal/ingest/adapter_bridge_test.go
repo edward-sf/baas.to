@@ -126,7 +126,7 @@ func TestBuiltinAdaptersLifecycleMethods(t *testing.T) {
 
 	now := time.Now().UTC()
 	secret := []byte("synthetic_stripe_adapter_secret")
-	body := []byte(`{"id":"evt_bridge_01","type":"payment_intent.succeeded"}`)
+	body := []byte(`{"id":"evt_bridge_01","type":"payment_intent.succeeded","created":1735689600,"data":{"object":{"id":"pi_bridge_01","object":"payment_intent","amount":2500,"amount_received":2500,"currency":"usd","status":"succeeded"}}}`)
 
 	stripeAdapter, err := reg.Get(adapter.ProviderStripe)
 	if err != nil {
@@ -169,12 +169,25 @@ func TestBuiltinAdaptersLifecycleMethods(t *testing.T) {
 		Headers: hdrs,
 		RawBody: body,
 	})
-	if err != nil || classified.ProviderEventType != "payment_intent.succeeded" || classified.CanonicalType != domain.EventUnclassified {
+	if err != nil || classified.ProviderEventType != "payment_intent.succeeded" || classified.CanonicalType != domain.EventPaymentSucceeded || !classified.Financial {
 		t.Fatalf("stripeAdapter.ClassifyEvent() = (%+v, %v)", classified, err)
 	}
 
-	if _, normErr := stripeAdapter.Normalize(t.Context(), adapter.NormalizeInput{}); !errors.Is(normErr, adapter.ErrNotImplemented) {
-		t.Fatalf("stripeAdapter.Normalize() = %v, want ErrNotImplemented", normErr)
+	normRes, err := reg.NormalizeAndValidate(t.Context(), adapter.ProviderStripe, adapter.NormalizeInput{
+		TenantID:          uuid.Must(uuid.NewV7()),
+		Environment:       db.EnvSandbox,
+		SourceID:          uuid.Must(uuid.NewV7()),
+		RawEventID:        uuid.Must(uuid.NewV7()),
+		RawEventCreatedAt: now,
+		ExternalEventID:   "evt_bridge_01",
+		ProviderEventType: "payment_intent.succeeded",
+		RawBody:           body,
+	})
+	if err != nil {
+		t.Fatalf("reg.NormalizeAndValidate(stripe) error = %v", err)
+	}
+	if normRes.Event.EventType != domain.EventPaymentSucceeded || len(normRes.LedgerEntries) != 1 || normRes.LedgerEntries[0].AmountMinor != 2500 {
+		t.Fatalf("unexpected Stripe NormalizationResult: %+v", normRes)
 	}
 
 	// Custom HMAC baseline adapter lifecycle.

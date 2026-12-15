@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_rd_created_26",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689850,
+  "livemode": true,
+  "account": "acct_syn_treasury_01",
+  "type": "treasury.received_debit.created",
+  "data": {
+    "object": {
+      "id": "rd_syn_026",
+      "object": "treasury.received_debit",
+      "amount": 75000,
+      "currency": "usd",
+      "financial_account": "fa_syn_001",
+      "status": "succeeded",
+      "network": "ach",
+      "created": 1735689850
+    }
+  }
+}

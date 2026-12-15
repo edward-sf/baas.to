@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_pi_created_01",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689600,
+  "livemode": false,
+  "type": "payment_intent.created",
+  "data": {
+    "object": {
+      "id": "pi_syn_001",
+      "object": "payment_intent",
+      "amount": 5000,
+      "amount_capturable": 0,
+      "amount_received": 0,
+      "currency": "usd",
+      "status": "requires_payment_method",
+      "created": 1735689600,
+      "receipt_email": "synthetic_buyer@example.invalid"
+    }
+  }
+}

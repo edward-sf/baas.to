@@ -157,11 +157,15 @@ func TestVerifyCustomHMACSignature(t *testing.T) {
 func TestExtractEventMetadataAndScrubHeaders(t *testing.T) {
 	t.Parallel()
 
-	// Large integer ID (> 2^53) must preserve exact digits via json.Number (no float64 coercion).
+	// Large integer ID (> 2^53) must preserve exact digits via json.Number (no float64 coercion)
+	// for custom HMAC sources, while Stripe strictly requires a JSON string event ID.
 	largeIDBody := []byte(`{"id":9007199254740993,"type":"payout.paid"}`)
-	meta, err := ExtractEventMetadata(ProviderStripe, http.Header{}, largeIDBody, nil)
+	if _, stripeErr := ExtractEventMetadata(ProviderStripe, http.Header{}, largeIDBody, nil); !errors.Is(stripeErr, ErrInvalidPayload) {
+		t.Fatalf("ExtractEventMetadata(stripe numeric id) err = %v, want ErrInvalidPayload", stripeErr)
+	}
+	meta, err := ExtractEventMetadata(ProviderCustomHMAC, http.Header{}, largeIDBody, nil)
 	if err != nil {
-		t.Fatalf("ExtractEventMetadata(large int id) error = %v", err)
+		t.Fatalf("ExtractEventMetadata(custom large int id) error = %v", err)
 	}
 	if meta.ExternalEventID != "9007199254740993" || meta.ProviderEventType != "payout.paid" {
 		t.Fatalf("unexpected large int meta: %+v", meta)

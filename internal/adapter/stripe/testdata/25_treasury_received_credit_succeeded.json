@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_rc_succeeded_25",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689840,
+  "livemode": true,
+  "account": "acct_syn_treasury_01",
+  "type": "treasury.received_credit.succeeded",
+  "data": {
+    "object": {
+      "id": "rc_syn_025",
+      "object": "treasury.received_credit",
+      "amount": 250000,
+      "currency": "usd",
+      "financial_account": "fa_syn_001",
+      "status": "succeeded",
+      "network": "ach",
+      "created": 1735689840
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_ibt_succeeded_30",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689890,
+  "livemode": true,
+  "account": "acct_syn_treasury_01",
+  "type": "treasury.inbound_transfer.succeeded",
+  "data": {
+    "object": {
+      "id": "ibt_syn_030",
+      "object": "treasury.inbound_transfer",
+      "amount": 500000,
+      "currency": "usd",
+      "financial_account": "fa_syn_001",
+      "status": "succeeded",
+      "network": "ach",
+      "created": 1735689890
+    }
+  }
+}

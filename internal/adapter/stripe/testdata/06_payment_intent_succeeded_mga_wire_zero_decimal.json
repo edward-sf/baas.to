@@ -1,0 +1,19 @@
+{
+  "id": "evt_syn_pi_mga_06",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689650,
+  "livemode": false,
+  "type": "payment_intent.succeeded",
+  "data": {
+    "object": {
+      "id": "pi_syn_mga_006",
+      "object": "payment_intent",
+      "amount": 25000,
+      "amount_received": 25000,
+      "currency": "mga",
+      "status": "succeeded",
+      "created": 1735689650
+    }
+  }
+}

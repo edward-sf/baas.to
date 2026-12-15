@@ -1,0 +1,35 @@
+{
+  "id": "evt_syn_ch_refund_13",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689720,
+  "livemode": true,
+  "type": "charge.refunded",
+  "data": {
+    "object": {
+      "id": "ch_syn_001",
+      "object": "charge",
+      "payment_intent": "pi_syn_001",
+      "amount": 5000,
+      "amount_captured": 5000,
+      "amount_refunded": 1000,
+      "currency": "usd",
+      "refunded": false,
+      "status": "succeeded",
+      "created": 1735689720,
+      "refunds": {
+        "data": [
+          {
+            "id": "re_syn_001",
+            "amount": 1000,
+            "reason": "requested_by_customer",
+            "status": "succeeded"
+          }
+        ]
+      }
+    },
+    "previous_attributes": {
+      "amount_refunded": 0
+    }
+  }
+}

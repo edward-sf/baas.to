@@ -1,0 +1,18 @@
+{
+  "id": "evt_syn_pi_failed_08",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689670,
+  "livemode": false,
+  "type": "payment_intent.payment_failed",
+  "data": {
+    "object": {
+      "id": "pi_syn_001",
+      "object": "payment_intent",
+      "amount": 5000,
+      "currency": "usd",
+      "status": "requires_payment_method",
+      "created": 1735689670
+    }
+  }
+}

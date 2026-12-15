@@ -1,0 +1,31 @@
+{
+  "id": "evt_syn_tr_rev_20",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689790,
+  "livemode": true,
+  "type": "transfer.reversed",
+  "data": {
+    "object": {
+      "id": "tr_syn_019",
+      "object": "transfer",
+      "amount": 8500,
+      "amount_reversed": 3500,
+      "currency": "usd",
+      "destination": "acct_syn_dest_01",
+      "reversed": false,
+      "created": 1735689790,
+      "reversals": {
+        "data": [
+          {
+            "id": "trr_syn_020",
+            "amount": 2000
+          }
+        ]
+      }
+    },
+    "previous_attributes": {
+      "amount_reversed": 1500
+    }
+  }
+}

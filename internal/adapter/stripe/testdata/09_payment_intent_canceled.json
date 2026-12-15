@@ -1,0 +1,19 @@
+{
+  "id": "evt_syn_pi_canceled_09",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689680,
+  "livemode": false,
+  "type": "payment_intent.canceled",
+  "data": {
+    "object": {
+      "id": "pi_syn_cancel_009",
+      "object": "payment_intent",
+      "amount": 3200,
+      "currency": "cad",
+      "status": "canceled",
+      "cancellation_reason": "requested_by_customer",
+      "created": 1735689680
+    }
+  }
+}

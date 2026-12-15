@@ -1,0 +1,17 @@
+{
+  "id": "evt_syn_cust_updated_32",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689910,
+  "livemode": false,
+  "type": "customer.updated",
+  "data": {
+    "object": {
+      "id": "cus_syn_032",
+      "object": "customer",
+      "email": "synthetic_customer_pii@example.invalid",
+      "phone": "+15550100199",
+      "created": 1735689910
+    }
+  }
+}

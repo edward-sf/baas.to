@@ -1,0 +1,21 @@
+{
+  "id": "evt_syn_dp_lost_18",
+  "object": "event",
+  "api_version": "2025-02-24.acacia",
+  "created": 1735689770,
+  "livemode": true,
+  "type": "charge.dispute.closed",
+  "data": {
+    "object": {
+      "id": "dp_syn_018",
+      "object": "dispute",
+      "amount": 5000,
+      "currency": "usd",
+      "charge": "ch_syn_001",
+      "payment_intent": "pi_syn_001",
+      "reason": "product_not_received",
+      "status": "lost",
+      "created": 1735689770
+    }
+  }
+}
