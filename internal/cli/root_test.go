@@ -39,7 +39,7 @@ func TestVersionCommand(t *testing.T) {
 	if err := root.Execute(); err != nil {
 		t.Fatalf("version command failed: %v", err)
 	}
-	if !strings.HasPrefix(stdout.String(), "baas ") {
+	if !strings.HasPrefix(stdout.String(), "bronze ") {
 		t.Fatalf("unexpected version output: %q", stdout.String())
 	}
 }
@@ -83,22 +83,22 @@ func TestOpenAPICommandStdoutAndFile(t *testing.T) {
 }
 
 func TestWorkerAndMigrateMissingEnvErrors(t *testing.T) {
-	t.Setenv("BAAS_DATABASE_URL", "")
-	t.Setenv("BAAS_MIGRATOR_DATABASE_URL", "")
+	t.Setenv("BRONZE_DATABASE_URL", "")
+	t.Setenv("BRONZE_MIGRATOR_DATABASE_URL", "")
 
 	workerCmd := NewRootCmd()
 	workerCmd.SetArgs([]string{"worker"})
-	if err := workerCmd.Execute(); err == nil || !strings.Contains(err.Error(), "BAAS_DATABASE_URL") {
-		t.Fatalf("worker error = %v, want missing BAAS_DATABASE_URL error", err)
+	if err := workerCmd.Execute(); err == nil || !strings.Contains(err.Error(), "BRONZE_DATABASE_URL") {
+		t.Fatalf("worker error = %v, want missing BRONZE_DATABASE_URL error", err)
 	}
 
 	migrateUpCmd := NewRootCmd()
 	migrateUpCmd.SetArgs([]string{"migrate", "up"})
-	if err := migrateUpCmd.Execute(); err == nil || !strings.Contains(err.Error(), "BAAS_MIGRATOR_DATABASE_URL") {
-		t.Fatalf("migrate up error = %v, want missing BAAS_MIGRATOR_DATABASE_URL error", err)
+	if err := migrateUpCmd.Execute(); err == nil || !strings.Contains(err.Error(), "BRONZE_MIGRATOR_DATABASE_URL") {
+		t.Fatalf("migrate up error = %v, want missing BRONZE_MIGRATOR_DATABASE_URL error", err)
 	}
 
-	t.Setenv("BAAS_MIGRATOR_DATABASE_URL", "postgres://baas_migrator:dev@127.0.0.1:5432/baas")
+	t.Setenv("BRONZE_MIGRATOR_DATABASE_URL", "postgres://bronze_migrator:dev@127.0.0.1:5432/bronze")
 	badDirCmd := NewRootCmd()
 	badDirCmd.SetArgs([]string{"migrate", "up", "--dir", filepath.Join(t.TempDir(), "does-not-exist")})
 	if err := badDirCmd.Execute(); err == nil || !strings.Contains(err.Error(), "migrations directory") {
@@ -126,8 +126,8 @@ func TestResolveMigrationsFSEmbeddedDefault(t *testing.T) {
 }
 
 func TestServeInvalidRedisURLFailsWithoutDB(t *testing.T) {
-	t.Setenv("BAAS_DATABASE_URL", "")
-	t.Setenv("BAAS_REDIS_URL", "http://127.0.0.1:6379")
+	t.Setenv("BRONZE_DATABASE_URL", "")
+	t.Setenv("BRONZE_REDIS_URL", "http://127.0.0.1:6379")
 
 	serveCmd := NewRootCmd()
 	serveCmd.SetArgs([]string{"serve"})

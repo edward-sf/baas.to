@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/domain"
+	"github.com/living-metal/bronze/internal/domain"
 )
 
 // TransactionState represents the projected current state of a single financial

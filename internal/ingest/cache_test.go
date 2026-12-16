@@ -16,8 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/edward-sf/baas.to/internal/crypto"
-	"github.com/edward-sf/baas.to/internal/db"
+	"github.com/living-metal/bronze/internal/crypto"
+	"github.com/living-metal/bronze/internal/db"
 )
 
 func newTestKeyring(t *testing.T) *crypto.Keyring {

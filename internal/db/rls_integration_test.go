@@ -14,11 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/edward-sf/baas.to/db/migrations"
-	"github.com/edward-sf/baas.to/internal/config"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
-	"github.com/edward-sf/baas.to/internal/queue"
+	"github.com/living-metal/bronze/db/migrations"
+	"github.com/living-metal/bronze/internal/config"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/db/sqlcgen"
+	"github.com/living-metal/bronze/internal/queue"
 )
 
 type testPools struct {
@@ -30,13 +30,13 @@ type testPools struct {
 func setupIntegrationPools(t *testing.T) testPools {
 	t.Helper()
 
-	migratorURL := os.Getenv("BAAS_TEST_MIGRATOR_DATABASE_URL")
-	appURL := os.Getenv("BAAS_TEST_APP_DATABASE_URL")
+	migratorURL := os.Getenv("BRONZE_TEST_MIGRATOR_DATABASE_URL")
+	appURL := os.Getenv("BRONZE_TEST_APP_DATABASE_URL")
 	if migratorURL == "" || appURL == "" {
-		if os.Getenv("BAAS_REQUIRE_DB_TESTS") == "1" {
-			t.Fatal("BAAS_REQUIRE_DB_TESTS=1 but BAAS_TEST_MIGRATOR_DATABASE_URL or BAAS_TEST_APP_DATABASE_URL is unset")
+		if os.Getenv("BRONZE_REQUIRE_DB_TESTS") == "1" {
+			t.Fatal("BRONZE_REQUIRE_DB_TESTS=1 but BRONZE_TEST_MIGRATOR_DATABASE_URL or BRONZE_TEST_APP_DATABASE_URL is unset")
 		}
-		t.Skip("skipping postgres RLS integration tests: set BAAS_TEST_MIGRATOR_DATABASE_URL and BAAS_TEST_APP_DATABASE_URL")
+		t.Skip("skipping postgres RLS integration tests: set BRONZE_TEST_MIGRATOR_DATABASE_URL and BRONZE_TEST_APP_DATABASE_URL")
 	}
 
 	ctx := t.Context()
@@ -64,11 +64,11 @@ func setupIntegrationPools(t *testing.T) testPools {
 		MinConns:    1,
 	})
 	if err != nil {
-		t.Fatalf("connect baas_app pool: %v", err)
+		t.Fatalf("connect bronze_app pool: %v", err)
 	}
 	t.Cleanup(appPool.Close)
 
-	// Verify tests actually execute under non-superuser, NOBYPASSRLS baas_app.
+	// Verify tests actually execute under non-superuser, NOBYPASSRLS bronze_app.
 	var (
 		roleName  string
 		bypassRLS bool
@@ -80,8 +80,8 @@ func setupIntegrationPools(t *testing.T) testPools {
 	).Scan(&roleName, &bypassRLS, &superUser); roleErr != nil {
 		t.Fatalf("inspect app role: %v", roleErr)
 	}
-	if roleName != "baas_app" || bypassRLS || superUser {
-		t.Fatalf("RLS tests must run as baas_app (NOBYPASSRLS, NOSUPERUSER); got role=%q bypassrls=%v superuser=%v", roleName, bypassRLS, superUser)
+	if roleName != "bronze_app" || bypassRLS || superUser {
+		t.Fatalf("RLS tests must run as bronze_app (NOBYPASSRLS, NOSUPERUSER); got role=%q bypassrls=%v superuser=%v", roleName, bypassRLS, superUser)
 	}
 
 	return testPools{
@@ -138,9 +138,9 @@ func seedTenantEnvResources(
 	sourceID = mustNewID(t)
 	keyID = mustNewID(t)
 
-	keyPrefix = "baas_test_" + prefixSuffix
+	keyPrefix = "brz_test_" + prefixSuffix
 	if env == db.EnvLive {
-		keyPrefix = "baas_live_" + prefixSuffix
+		keyPrefix = "brz_live_" + prefixSuffix
 	}
 	salt := []byte("0123456789abcdef")
 
@@ -186,7 +186,7 @@ func TestRLSIntegration_ForceRLSAndMigrationRoundTrip(t *testing.T) {
 	pools := setupIntegrationPools(t)
 	ctx := t.Context()
 
-	// Verify Down -> Up round-trip works cleanly under baas_migrator.
+	// Verify Down -> Up round-trip works cleanly under bronze_migrator.
 	if err := db.MigrateDown(ctx, pools.migrator, migrations.FS); err != nil {
 		t.Fatalf("MigrateDown() error = %v", err)
 	}
@@ -418,7 +418,7 @@ func TestRLSIntegration_FailClosedCrossTenantAndCrossEnv(t *testing.T) {
 		_, execErr := tx.Exec(txCtx, "UPDATE public.tenants SET status = 'suspended' WHERE id = $1", tenantA)
 		return execErr
 	})
-	assertPGErrorCode(t, tenantUpdateErr, "42501", "sandbox UPDATE public.tenants as baas_app")
+	assertPGErrorCode(t, tenantUpdateErr, "42501", "sandbox UPDATE public.tenants as bronze_app")
 
 	tenantInsertErr := db.WithTenantTx(ctx, pools.app, tcASandbox, func(txCtx context.Context, tx pgx.Tx) error {
 		_, insertErr := sqlcgen.New(tx).CreateTenant(txCtx, sqlcgen.CreateTenantParams{
@@ -429,7 +429,7 @@ func TestRLSIntegration_FailClosedCrossTenantAndCrossEnv(t *testing.T) {
 		})
 		return insertErr
 	})
-	assertPGErrorCode(t, tenantInsertErr, "42501", "INSERT public.tenants as baas_app")
+	assertPGErrorCode(t, tenantInsertErr, "42501", "INSERT public.tenants as bronze_app")
 
 	// 5. Cross-tenant & cross-environment INSERT spoofs (sources and raw_event_dedup) fail with 42501.
 	spoofTenantErr := db.WithTenantTx(ctx, pools.app, tcALive, func(txCtx context.Context, tx pgx.Tx) error {
@@ -461,13 +461,13 @@ func TestRLSIntegration_FailClosedCrossTenantAndCrossEnv(t *testing.T) {
 	})
 	assertPGErrorCode(t, spoofEnvDedupErr, "42501", "cross-env INSERT raw_event_dedup")
 
-	// 6. baas_app must have no DELETE privilege on any of the 5 tables.
+	// 6. bronze_app must have no DELETE privilege on any of the 5 tables.
 	for _, table := range allTables {
 		delErr := db.WithTenantTx(ctx, pools.app, tcALive, func(txCtx context.Context, tx pgx.Tx) error {
 			_, execErr := tx.Exec(txCtx, "DELETE FROM public."+table)
 			return execErr
 		})
-		assertPGErrorCode(t, delErr, "42501", "DELETE public."+table+" as baas_app")
+		assertPGErrorCode(t, delErr, "42501", "DELETE public."+table+" as bronze_app")
 	}
 
 	// 7. Tenant A (sandbox) sees its own rows and not live.
@@ -629,27 +629,27 @@ func TestRLSIntegration_AppendOnlyDedupAndRiverTx(t *testing.T) {
 		t.Fatalf("duplicate check tx failed: %v", txErr)
 	}
 
-	// 4. Append-only enforcement: baas_app blocked by GRANT (42501); baas_migrator (table owner) blocked by statement trigger (55000).
+	// 4. Append-only enforcement: bronze_app blocked by GRANT (42501); bronze_migrator (table owner) blocked by statement trigger (55000).
 	updateErr := db.WithTenantTx(ctx, pools.app, tc, func(txCtx context.Context, tx pgx.Tx) error {
 		_, execErr := tx.Exec(txCtx, "UPDATE public.raw_events SET request_id = 'tampered' WHERE id = $1", rawID)
 		return execErr
 	})
-	assertPGErrorCode(t, updateErr, "42501", "UPDATE raw_events as baas_app")
+	assertPGErrorCode(t, updateErr, "42501", "UPDATE raw_events as bronze_app")
 
 	deleteErr := db.WithTenantTx(ctx, pools.app, tc, func(txCtx context.Context, tx pgx.Tx) error {
 		_, execErr := tx.Exec(txCtx, "DELETE FROM public.raw_events WHERE id = $1", rawID)
 		return execErr
 	})
-	assertPGErrorCode(t, deleteErr, "42501", "DELETE raw_events as baas_app")
+	assertPGErrorCode(t, deleteErr, "42501", "DELETE raw_events as bronze_app")
 
 	_, ownerUpdateErr := pools.migrator.Exec(ctx, "UPDATE public.raw_events SET request_id = 'tampered' WHERE id = $1", rawID)
-	assertPGErrorCode(t, ownerUpdateErr, "55000", "UPDATE raw_events as baas_migrator (append-only trigger)")
+	assertPGErrorCode(t, ownerUpdateErr, "55000", "UPDATE raw_events as bronze_migrator (append-only trigger)")
 
 	_, ownerDeleteErr := pools.migrator.Exec(ctx, "DELETE FROM public.raw_events WHERE id = $1", rawID)
-	assertPGErrorCode(t, ownerDeleteErr, "55000", "DELETE raw_events as baas_migrator (append-only trigger)")
+	assertPGErrorCode(t, ownerDeleteErr, "55000", "DELETE raw_events as bronze_migrator (append-only trigger)")
 
 	_, ownerTruncateErr := pools.migrator.Exec(ctx, "TRUNCATE public.raw_events CASCADE")
-	assertPGErrorCode(t, ownerTruncateErr, "55000", "TRUNCATE raw_events as baas_migrator (append-only trigger)")
+	assertPGErrorCode(t, ownerTruncateErr, "55000", "TRUNCATE raw_events as bronze_migrator (append-only trigger)")
 }
 
 func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) {
@@ -718,7 +718,7 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 			TenantID:    tenantID,
 			Environment: string(db.EnvLive),
 			Name:        "Active Key",
-			KeyPrefix:   "baas_live_ffff",
+			KeyPrefix:   "brz_live_ffff",
 			KeySalt:     activeSalt,
 			KeyHash:     activeHash,
 			Scopes:      []string{"ingest", "read"},
@@ -731,7 +731,7 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 			TenantID:    tenantID,
 			Environment: string(db.EnvLive),
 			Name:        "Revoked Key",
-			KeyPrefix:   "baas_live_gggg",
+			KeyPrefix:   "brz_live_gggg",
 			KeySalt:     activeSalt,
 			KeyHash:     revokedHash,
 			Scopes:      []string{"read"},
@@ -748,7 +748,7 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 			TenantID:    tenantID,
 			Environment: string(db.EnvLive),
 			Name:        "Expired Key",
-			KeyPrefix:   "baas_live_hhhh",
+			KeyPrefix:   "brz_live_hhhh",
 			KeySalt:     activeSalt,
 			KeyHash:     expiredHash,
 			Scopes:      []string{"read"},
@@ -759,7 +759,7 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 		t.Fatalf("seed bootstrap fixtures failed: %v", txErr)
 	}
 
-	// Connect as baas_app using PgBouncer-compatible QueryExecModeSimpleProtocol.
+	// Connect as bronze_app using PgBouncer-compatible QueryExecModeSimpleProtocol.
 	simplePool, err := db.NewPool(ctx, db.PoolConfig{
 		DatabaseURL:    pools.appURL,
 		SimpleProtocol: true,
@@ -800,7 +800,7 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 	}
 
 	// 2. AuthenticateAPIKey by unique prefix returns salt + hash for constant-time Go verification.
-	authed, err := db.AuthenticateAPIKey(ctx, simplePool, "baas_live_ffff")
+	authed, err := db.AuthenticateAPIKey(ctx, simplePool, "brz_live_ffff")
 	if err != nil {
 		t.Fatalf("AuthenticateAPIKey(active) error = %v", err)
 	}
@@ -814,10 +814,10 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 		t.Fatal("VerifyHash succeeded for invalid API key")
 	}
 
-	if _, revErr := db.AuthenticateAPIKey(ctx, simplePool, "baas_live_gggg"); !errors.Is(revErr, pgx.ErrNoRows) {
+	if _, revErr := db.AuthenticateAPIKey(ctx, simplePool, "brz_live_gggg"); !errors.Is(revErr, pgx.ErrNoRows) {
 		t.Fatalf("revoked key AuthenticateAPIKey err = %v, want ErrNoRows", revErr)
 	}
-	if _, expErr := db.AuthenticateAPIKey(ctx, simplePool, "baas_live_hhhh"); !errors.Is(expErr, pgx.ErrNoRows) {
+	if _, expErr := db.AuthenticateAPIKey(ctx, simplePool, "brz_live_hhhh"); !errors.Is(expErr, pgx.ErrNoRows) {
 		t.Fatalf("expired key AuthenticateAPIKey err = %v, want ErrNoRows", expErr)
 	}
 
@@ -835,14 +835,14 @@ func TestRLSIntegration_SecurityDefinerBootstrapAndSimpleProtocol(t *testing.T) 
 		t.Fatalf("WithTenantTx over SimpleProtocol failed: %v", txErr)
 	}
 
-	// 4. Suspending the tenant (via baas_migrator) immediately blocks both bootstrap lookups.
+	// 4. Suspending the tenant (via bronze_migrator) immediately blocks both bootstrap lookups.
 	if _, suspErr := pools.migrator.Exec(ctx, "UPDATE public.tenants SET status = 'suspended' WHERE id = $1", tenantID); suspErr != nil {
 		t.Fatalf("suspend tenant: %v", suspErr)
 	}
 	if _, srcErr := db.ResolveSourceContext(ctx, simplePool, sourceID); !errors.Is(srcErr, pgx.ErrNoRows) {
 		t.Fatalf("suspended tenant ResolveSourceContext err = %v, want ErrNoRows", srcErr)
 	}
-	if _, keyErr := db.AuthenticateAPIKey(ctx, simplePool, "baas_live_ffff"); !errors.Is(keyErr, pgx.ErrNoRows) {
+	if _, keyErr := db.AuthenticateAPIKey(ctx, simplePool, "brz_live_ffff"); !errors.Is(keyErr, pgx.ErrNoRows) {
 		t.Fatalf("suspended tenant AuthenticateAPIKey err = %v, want ErrNoRows", keyErr)
 	}
 }

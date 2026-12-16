@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/edward-sf/baas.to/internal/api"
+	"github.com/living-metal/bronze/internal/api"
 )
 
 func newOpenAPICmd() *cobra.Command {

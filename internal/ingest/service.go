@@ -15,11 +15,11 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/edward-sf/baas.to/internal/crypto"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
-	"github.com/edward-sf/baas.to/internal/logging"
-	"github.com/edward-sf/baas.to/internal/queue"
+	"github.com/living-metal/bronze/internal/crypto"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/db/sqlcgen"
+	"github.com/living-metal/bronze/internal/logging"
+	"github.com/living-metal/bronze/internal/queue"
 )
 
 // ErrSourcePaused indicates the source exists but is currently paused by an operator.

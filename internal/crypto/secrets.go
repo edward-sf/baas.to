@@ -120,24 +120,24 @@ func ParseKeyMaterial(encoded string) ([]byte, error) {
 // SourceSecretAAD constructs deterministic Additional Authenticated Data (AAD)
 // binding an encrypted inbound source signing secret to its tenant, environment, source, and key version.
 func SourceSecretAAD(tenantID uuid.UUID, environment string, sourceID uuid.UUID, keyVersion int32) []byte {
-	return fmt.Appendf(nil, "baas.source_secret.v1:%s:%s:%s:%d", tenantID, environment, sourceID, keyVersion)
+	return fmt.Appendf(nil, "bronze.source_secret.v1:%s:%s:%s:%d", tenantID, environment, sourceID, keyVersion)
 }
 
 // RouteSecretAAD constructs deterministic Additional Authenticated Data (AAD)
 // binding an encrypted outbound route signing secret to its tenant, environment, route, and key version.
 func RouteSecretAAD(tenantID uuid.UUID, environment string, routeID uuid.UUID, keyVersion int32) []byte {
-	return fmt.Appendf(nil, "baas.route_secret.v1:%s:%s:%s:%d", tenantID, environment, routeID, keyVersion)
+	return fmt.Appendf(nil, "bronze.route_secret.v1:%s:%s:%s:%d", tenantID, environment, routeID, keyVersion)
 }
 
 // GenerateSigningSecret creates a new 256-bit CSPRNG outbound webhook signing secret
-// prefixed with `baas_sig_` for HMAC-SHA-256 signing of downstream deliveries.
+// prefixed with `brz_sig_` for HMAC-SHA-256 signing of downstream deliveries.
 func GenerateSigningSecret() (string, error) {
 	raw := make([]byte, KeySize)
 	if _, err := io.ReadFull(rand.Reader, raw); err != nil {
 		return "", fmt.Errorf("generate signing secret: %w", err)
 	}
 	defer clear(raw)
-	return "baas_sig_" + base64.RawURLEncoding.EncodeToString(raw), nil
+	return "brz_sig_" + base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
 // ActiveVersion returns the key version used for new encryptions.

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/edward-sf/baas.to/internal/config"
+	"github.com/living-metal/bronze/internal/config"
 )
 
 const (

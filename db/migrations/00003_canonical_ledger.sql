@@ -1,7 +1,7 @@
 -- +goose Up
 -- Canonical financial events, strictly append-only ledger entries, and monotonic
 -- materialized transaction state projection (v0.2.0 / Issue #10).
--- Executed by baas_migrator (table owner); runtime API and workers connect as baas_app (NOBYPASSRLS).
+-- Executed by bronze_migrator (table owner); runtime API and workers connect as bronze_app (NOBYPASSRLS).
 
 -- Partition-safe tenant/environment-scoped unique key on raw_events (includes partition key created_at)
 -- so canonical_events can enforce tenant- and environment-scoped foreign key integrity.
@@ -59,7 +59,7 @@ ALTER TABLE public.canonical_events FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY canonical_events_tenant_isolation ON public.canonical_events
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -70,7 +70,7 @@ CREATE POLICY canonical_events_tenant_isolation ON public.canonical_events
   );
 
 REVOKE ALL ON TABLE public.canonical_events FROM PUBLIC;
-GRANT SELECT, INSERT ON TABLE public.canonical_events TO baas_app;
+GRANT SELECT, INSERT ON TABLE public.canonical_events TO bronze_app;
 
 -- 2. Ledger Entries: strictly INSERT-only immutable financial movement & state-transition log.
 -- All monetary amounts use exact BIGINT minor units paired with ISO-4217 CHAR(3) currency codes.
@@ -118,7 +118,7 @@ ALTER TABLE public.ledger_entries FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY ledger_entries_tenant_isolation ON public.ledger_entries
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -129,7 +129,7 @@ CREATE POLICY ledger_entries_tenant_isolation ON public.ledger_entries
   );
 
 REVOKE ALL ON TABLE public.ledger_entries FROM PUBLIC;
-GRANT SELECT, INSERT ON TABLE public.ledger_entries TO baas_app;
+GRANT SELECT, INSERT ON TABLE public.ledger_entries TO bronze_app;
 
 -- 3. Transactions: materialized current-state projection per (tenant_id, environment, source_id, external_object_id).
 -- Updated atomically under SELECT ... FOR UPDATE with monotonic state-rank guards and cumulative refund/dispute totals.
@@ -186,7 +186,7 @@ ALTER TABLE public.transactions FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY transactions_tenant_isolation ON public.transactions
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -197,7 +197,7 @@ CREATE POLICY transactions_tenant_isolation ON public.transactions
   );
 
 REVOKE ALL ON TABLE public.transactions FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.transactions TO baas_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.transactions TO bronze_app;
 
 -- +goose Down
 DROP TABLE IF EXISTS public.transactions;

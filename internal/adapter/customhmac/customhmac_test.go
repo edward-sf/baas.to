@@ -13,11 +13,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/adapter"
-	"github.com/edward-sf/baas.to/internal/adapter/customhmac"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/domain"
-	"github.com/edward-sf/baas.to/internal/ingest"
+	"github.com/living-metal/bronze/internal/adapter"
+	"github.com/living-metal/bronze/internal/adapter/customhmac"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/domain"
+	"github.com/living-metal/bronze/internal/ingest"
 )
 
 func newTestRegistry(t *testing.T) *adapter.Registry {

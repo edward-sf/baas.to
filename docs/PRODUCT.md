@@ -1,7 +1,7 @@
-# `baas.to` — Product Specification
+# Bronze — Product Specification
 
-> **`baas.to` — The Open-Source Financial Webhook Hub.**
-> *BaaS to your stack: zero-drop webhook ingestion, canonical transaction normalization, immutable Postgres ledger recording, and reliable fan-out routing for embedded finance—shipped as a single Go binary.*
+> **Bronze — The Open-Source Financial Webhook Hub (by [Living Metal](https://livingmetal.dev)).**
+> *Zero-drop webhook ingestion, canonical transaction normalization, immutable Postgres ledger recording, and reliable fan-out routing for embedded finance—shipped as a single Go binary.*
 
 ---
 
@@ -26,15 +26,15 @@ Every team integrating payment gateways or Banking-as-a-Service (BaaS) APIs rebu
 
 ## 3. Product Model (Open-Core Strategy)
 
-`baas.to` is built **open-core** under the MIT license. The self-hostable engine is multi-tenant by design so the same core binary can also power a hosted SaaS at `baas.to`.
+**Bronze** is built **open-core** under the MIT license as the flagship tool in the [Living Metal](https://livingmetal.dev) financial infrastructure suite. The self-hostable engine is multi-tenant by design so the same core binary can also power a hosted SaaS at `livingmetal.dev`.
 
 | Layer | MIT Open-Source Core (`v1.0.0`) | Future Hosted Cloud / Commercial (`post-v1.0.0`) |
 | :--- | :--- | :--- |
-| **Ingestion & Queueing** | Single Go binary (`chi` + `Huma`), `pgx/v5` + River transactional Postgres queue, zero-drop persistence, dual-secret rotation | Managed multi-region HA endpoints (`in.baas.to`), autoscaling burst capacity |
+| **Ingestion & Queueing** | Single Go binary (`chi` + `Huma`), `pgx/v5` + River transactional Postgres queue, zero-drop persistence, dual-secret rotation | Managed multi-region HA endpoints (`in.bronze.livingmetal.dev`), autoscaling burst capacity |
 | **Provider Adapters** | **Stripe** (Payments, Connect, Treasury) + **Generic Custom HMAC** (declarative JSONPath) + open Go `ProviderAdapter` interface | Managed enterprise connector pack (Unit, Increase, Column, Treasury Prime, Adyen, Plaid) |
 | **Canonical Ledger** | Append-only `raw_events`, `canonical_events`, `ledger_entries` + projected `transactions` in PostgreSQL 16+ with RLS | Cross-provider reconciliation jobs, Slack/PagerDuty anomaly alerts, S3-compatible / Parquet cold archival |
 | **Routing & DLQ** | Filter-based fan-out, SSRF-proof outbound HMAC signing, rate limiting (in-memory or optional Valkey/Redis), circuit breakers, DLQ + replay | Cross-region failover routing, programmable transformations |
-| **Interfaces** | REST/OpenAPI 3.1 API, single `baas` CLI binary, embedded Vite + React SPA dashboard | Team SSO/SAML, granular RBAC, SOC 2 / PCI-DSS audit export packs, usage-based billing |
+| **Interfaces** | REST/OpenAPI 3.1 API, single `bronze` CLI binary, embedded Vite + React SPA dashboard | Team SSO/SAML, granular RBAC, SOC 2 / PCI-DSS audit export packs, usage-based billing |
 
 ---
 
@@ -43,8 +43,8 @@ Every team integrating payment gateways or Banking-as-a-Service (BaaS) APIs rebu
 1. **Atomic Zero-Drop Ingestion (No Dual-Write):** `POST /v1/ingest/{source_id}` runs as a plain `chi` raw-body handler (`http.MaxBytesReader`) so exact wire bytes are verified in constant time (`crypto/subtle.ConstantTimeCompare`). Idempotent deduplication (`raw_event_dedup`), append-only `raw_events` persistence, and **River** job insertion execute inside the **exact same `pgx.Tx`** before returning `202 Accepted` (or `200 OK` on duplicate). Signing secrets are AES-256-GCM encrypted at rest (`key_version`) from `v0.1.0`.
 2. **Exact Integer Money Arithmetic:** All monetary amounts are stored as `BIGINT` minor currency units (`amount_minor`, e.g., `1999` with `USD` = $19.99) alongside `CHAR(3)` ISO-4217 currency codes. Floating-point types (`float32`/`float64`/`DOUBLE PRECISION`) are prohibited across the entire pipeline.
 3. **Strict Idempotency & Out-of-Order Resilience:** Duplicate webhook deliveries return clean idempotent acknowledgments (`200 OK`) without duplicating ledger entries or downstream fan-out. Normalization enforces `UNIQUE (tenant_id, raw_event_id)` on `canonical_events` and performs `canonical_events` + `ledger_entries` + `transactions` projection + fan-out `river.InsertManyTx` atomically in one transaction (safe under River's at-least-once delivery). Financial records split into strictly append-only **`ledger_entries`** and a materialized **`transactions`** projection updated under `SELECT ... FOR UPDATE` with monotonic state-rank guards so late/out-of-order webhooks never regress terminal states (`settled`, `reversed`) and partial refunds/disputes accumulate accurately.
-4. **Multi-Tenant Defense in Depth (PostgreSQL RLS + Role Separation):** Every tenant-scoped table carries `tenant_id` and `environment` (`sandbox` | `live`), protected by `FORCE ROW LEVEL SECURITY` enforcing both `app.tenant_id` and `app.environment` via `SELECT set_config(..., $1, true)` inside explicit transactions (and `NULLIF(current_setting(..., true), '')` guards for PgBouncer safety). Strict DB role separation isolates `baas_migrator` (table owner) from `baas_app` (`NOBYPASSRLS`), pre-auth lookups (`source_id`, `api_key_hash`) use narrow `SECURITY DEFINER` functions, River tables live in an isolated `river` schema, and outbound delivery workers use a two-transaction sandwich (never holding a DB connection across an HTTP call).
-5. **DNS-Rebinding-Proof Signed Outbound Routing:** Outbound fan-out workers enforce SSRF protection inside Go's `net.Dialer.Control` hook—unwrapping IPv4-mapped IPv6 via `addr.Unmap()` and blocking loopback, RFC1918, `IsUnspecified()` (`0.0.0.0`/`::`), link-local, multicast, CGNAT (`100.64.0.0/10`), NAT64 (`64:ff9b::/96`), and cloud-metadata CIDRs after DNS resolution, with `Transport.Proxy = nil`, `io.LimitReader` response caps, preserved TLS SNI, and disabled HTTP redirects (`http.ErrUseLastResponse`). Every outbound delivery is signed with `X-Baas-Signature`, `X-Baas-Timestamp`, `X-Baas-Delivery-Id`, and `X-Baas-Idempotency-Key`.
+4. **Multi-Tenant Defense in Depth (PostgreSQL RLS + Role Separation):** Every tenant-scoped table carries `tenant_id` and `environment` (`sandbox` | `live`), protected by `FORCE ROW LEVEL SECURITY` enforcing both `app.tenant_id` and `app.environment` via `SELECT set_config(..., $1, true)` inside explicit transactions (and `NULLIF(current_setting(..., true), '')` guards for PgBouncer safety). Strict DB role separation isolates `bronze_migrator` (table owner) from `bronze_app` (`NOBYPASSRLS`), pre-auth lookups (`source_id`, `api_key_hash`) use narrow `SECURITY DEFINER` functions, River tables live in an isolated `river` schema, and outbound delivery workers use a two-transaction sandwich (never holding a DB connection across an HTTP call).
+5. **DNS-Rebinding-Proof Signed Outbound Routing:** Outbound fan-out workers enforce SSRF protection inside Go's `net.Dialer.Control` hook—unwrapping IPv4-mapped IPv6 via `addr.Unmap()` and blocking loopback, RFC1918, `IsUnspecified()` (`0.0.0.0`/`::`), link-local, multicast, CGNAT (`100.64.0.0/10`), NAT64 (`64:ff9b::/96`), and cloud-metadata CIDRs after DNS resolution, with `Transport.Proxy = nil`, `io.LimitReader` response caps, preserved TLS SNI, and disabled HTTP redirects (`http.ErrUseLastResponse`). Every outbound delivery is signed with `X-Bronze-Signature`, `X-Bronze-Timestamp`, `X-Bronze-Delivery-Id`, and `X-Bronze-Idempotency-Key`.
 
 ---
 
@@ -70,7 +70,7 @@ erDiagram
 | Table | Purpose | Key Invariants |
 | :--- | :--- | :--- |
 | `tenants` | Logical isolation boundary for multi-tenancy | Scoped across `sandbox` and `live` environments |
-| `api_keys` | Programmatic auth credentials | Stored as salted hashes (`baas_live_...` / `baas_test_...`) with explicit scopes (`admin`, `read`, `ingest`, `replay`); verified lookups cached briefly in memory |
+| `api_keys` | Programmatic auth credentials | Stored as salted hashes (`brz_live_...` / `brz_test_...`) with explicit scopes (`admin`, `read`, `ingest`, `replay`); verified lookups cached briefly in memory |
 | `sources` | Inbound provider webhook configurations | AES-256-GCM encrypted primary & secondary signing secrets (`key_version`) for zero-downtime key rotation; cached in memory with TTL + rate-limited refresh on HMAC mismatch |
 | `raw_event_dedup` | Narrow, unpartitioned global idempotency index | `PK (tenant_id, source_id, external_event_id)` → `(raw_event_id, received_at)`; no JSONB payload; safely prunable beyond provider retry windows |
 | `raw_events` | Immutable archive of verified inbound webhooks | Append-only (`INSERT`-only grants + trigger); UUIDv7 + partition-ready `PK (created_at, id)` |
@@ -89,5 +89,5 @@ To deliver a focused, rock-solid `v1.0.0`, the following are intentionally out o
 
 - **Not a full accounting/ERP suite:** Records an authoritative, immutable financial event/movement log and transaction state projection—not general-ledger charts of accounts, invoicing, or tax filing.
 - **Not an outbound payment initiation SDK:** Inbound webhook & financial event hub only (does not wrap outbound payment creation APIs across providers).
-- **Not a self-serve SaaS billing portal:** Tenant and API key management is handled via API, CLI, and dashboard; subscription billing for hosted `baas.to` is post-`v1.0.0`.
+- **Not a self-serve SaaS billing portal:** Tenant and API key management is handled via API, CLI, and dashboard; subscription billing for hosted Bronze on `livingmetal.dev` is post-`v1.0.0`.
 - **No Kafka or Kubernetes prerequisite:** A single Go binary + PostgreSQL 16+ (with River) keeps local dev and self-hosting trivial—with Valkey/Redis strictly optional for multi-node rate limiting and circuit breakers.

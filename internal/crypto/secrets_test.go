@@ -174,7 +174,7 @@ func TestRouteSecretAADAndGenerateSigningSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateSigningSecret() second error = %v", err)
 	}
-	if !strings.HasPrefix(s1, "baas_sig_") || len(s1) != len("baas_sig_")+43 || s1 == s2 {
+	if !strings.HasPrefix(s1, "brz_sig_") || len(s1) != len("brz_sig_")+43 || s1 == s2 {
 		t.Fatalf("unexpected generated signing secrets: s1=%q len=%d", s1, len(s1))
 	}
 

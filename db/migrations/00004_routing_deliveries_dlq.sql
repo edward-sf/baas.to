@@ -1,7 +1,7 @@
 -- +goose Up
 -- Downstream webhook routes, strictly append-only delivery_attempts (UUIDv7, partition-ready),
 -- and atomic dead_letter_events (v0.3.0 / Issue #12).
--- Executed by baas_migrator (table owner); runtime API and workers connect as baas_app (NOBYPASSRLS).
+-- Executed by bronze_migrator (table owner); runtime API and workers connect as bronze_app (NOBYPASSRLS).
 
 -- 1. Routes: downstream fan-out webhook destinations with AES-256-GCM encrypted signing secrets,
 -- declarative filter rules, retry policy, rate limits, and circuit-breaker configuration.
@@ -69,7 +69,7 @@ ALTER TABLE public.routes FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY routes_tenant_isolation ON public.routes
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -80,7 +80,7 @@ CREATE POLICY routes_tenant_isolation ON public.routes
   );
 
 REVOKE ALL ON TABLE public.routes FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.routes TO baas_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.routes TO bronze_app;
 
 -- 2. Delivery Attempts: strictly append-only trace log of outbound webhook delivery attempts.
 -- Uses application-generated UUIDv7 and partition-ready composite PK (created_at, id).
@@ -134,7 +134,7 @@ ALTER TABLE public.delivery_attempts FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY delivery_attempts_tenant_isolation ON public.delivery_attempts
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -145,7 +145,7 @@ CREATE POLICY delivery_attempts_tenant_isolation ON public.delivery_attempts
   );
 
 REVOKE ALL ON TABLE public.delivery_attempts FROM PUBLIC;
-GRANT SELECT, INSERT ON TABLE public.delivery_attempts TO baas_app;
+GRANT SELECT, INSERT ON TABLE public.delivery_attempts TO bronze_app;
 
 -- 3. Dead-Letter Events: atomic durable DLQ independent of River job retention.
 -- Tracks resolution lifecycle (open | replayed | ignored) and replay audit metadata.
@@ -216,7 +216,7 @@ ALTER TABLE public.dead_letter_events FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY dead_letter_events_tenant_isolation ON public.dead_letter_events
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -227,7 +227,7 @@ CREATE POLICY dead_letter_events_tenant_isolation ON public.dead_letter_events
   );
 
 REVOKE ALL ON TABLE public.dead_letter_events FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.dead_letter_events TO baas_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.dead_letter_events TO bronze_app;
 
 -- +goose Down
 DROP TABLE IF EXISTS public.dead_letter_events;

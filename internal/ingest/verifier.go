@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/edward-sf/baas.to/internal/adapter"
-	"github.com/edward-sf/baas.to/internal/adapter/customhmac"
-	"github.com/edward-sf/baas.to/internal/adapter/stripe"
+	"github.com/living-metal/bronze/internal/adapter"
+	"github.com/living-metal/bronze/internal/adapter/customhmac"
+	"github.com/living-metal/bronze/internal/adapter/stripe"
 )
 
 const (

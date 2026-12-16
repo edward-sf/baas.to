@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/edward-sf/baas.to/internal/config"
+	"github.com/living-metal/bronze/internal/config"
 )
 
 func startFakeRESPServer(t *testing.T, expectedAuth []string, pongReply string) string {
@@ -248,8 +248,8 @@ func TestRedisCheckerSuccessAndAuth(t *testing.T) {
 	}
 
 	// 3. ACL username + password AUTH + PING -> +PONG.
-	addrACL := startFakeRESPServer(t, []string{"baas_user", "synthetic_acl_pw"}, "+PONG\r\n")
-	checkerACL, err := NewRedisChecker(config.Secret("redis://baas_user:synthetic_acl_pw@"+addrACL), time.Second)
+	addrACL := startFakeRESPServer(t, []string{"bronze_user", "synthetic_acl_pw"}, "+PONG\r\n")
+	checkerACL, err := NewRedisChecker(config.Secret("redis://bronze_user:synthetic_acl_pw@"+addrACL), time.Second)
 	if err != nil {
 		t.Fatalf("NewRedisChecker(acl) error = %v", err)
 	}

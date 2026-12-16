@@ -11,9 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/edward-sf/baas.to/internal/crypto"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/logging"
+	"github.com/living-metal/bronze/internal/crypto"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/logging"
 )
 
 // ErrUnauthorized indicates missing, malformed, unknown, revoked, expired, or mismatched API key credentials.
@@ -128,7 +128,7 @@ func apiAuthMiddleware(auth KeyAuthenticator) func(http.Handler) http.Handler {
 
 			token, ok := parseBearerToken(r.Header.Get("Authorization"))
 			if !ok {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="baas.to"`)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="bronze"`)
 				writeProblem(w, logger, http.StatusUnauthorized, "Unauthorized", "missing or malformed Authorization bearer token")
 				return
 			}
@@ -136,7 +136,7 @@ func apiAuthMiddleware(auth KeyAuthenticator) func(http.Handler) http.Handler {
 			authed, err := auth.Authenticate(ctx, token)
 			if err != nil {
 				if errors.Is(err, ErrUnauthorized) {
-					w.Header().Set("WWW-Authenticate", `Bearer realm="baas.to"`)
+					w.Header().Set("WWW-Authenticate", `Bearer realm="bronze"`)
 					writeProblem(w, logger, http.StatusUnauthorized, "Unauthorized", "invalid or expired api key")
 					return
 				}

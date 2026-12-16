@@ -15,9 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/domain"
-	"github.com/edward-sf/baas.to/internal/logging"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/domain"
+	"github.com/living-metal/bronze/internal/logging"
 )
 
 type stubAdapter struct {

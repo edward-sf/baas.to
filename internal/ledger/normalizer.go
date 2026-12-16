@@ -16,12 +16,12 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/edward-sf/baas.to/internal/adapter"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
-	"github.com/edward-sf/baas.to/internal/domain"
-	"github.com/edward-sf/baas.to/internal/logging"
-	"github.com/edward-sf/baas.to/internal/queue"
+	"github.com/living-metal/bronze/internal/adapter"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/db/sqlcgen"
+	"github.com/living-metal/bronze/internal/domain"
+	"github.com/living-metal/bronze/internal/logging"
+	"github.com/living-metal/bronze/internal/queue"
 )
 
 // FanOutInserter is the minimal transactional River batch-enqueue interface

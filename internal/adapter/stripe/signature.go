@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/edward-sf/baas.to/internal/adapter"
+	"github.com/living-metal/bronze/internal/adapter"
 )
 
 const (

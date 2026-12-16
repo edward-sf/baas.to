@@ -12,11 +12,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/edward-sf/baas.to/internal/buildinfo"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/ingest"
-	"github.com/edward-sf/baas.to/internal/ledger"
-	"github.com/edward-sf/baas.to/internal/queue"
+	"github.com/living-metal/bronze/internal/buildinfo"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/ingest"
+	"github.com/living-metal/bronze/internal/ledger"
+	"github.com/living-metal/bronze/internal/queue"
 )
 
 const (
@@ -44,7 +44,7 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "worker",
-		Short: "Start the baas River background worker process",
+		Short: "Start the bronze River background worker process",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, logger, err := loadConfigAndLogger(rootOpts, cmd.ErrOrStderr())
 			if err != nil {
@@ -54,12 +54,12 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 				cfg.RiverPollOnly = pollOnly
 			}
 			if cfg.DatabaseURL.IsEmpty() {
-				return errors.New("BAAS_DATABASE_URL is required to run baas worker")
+				return errors.New("BRONZE_DATABASE_URL is required to run bronze worker")
 			}
 			slog.SetDefault(logger)
 
 			if cfg.DBSimpleProtocol && !cfg.RiverPollOnly {
-				logger.Warn("BAAS_DB_SIMPLE_PROTOCOL=true with BAAS_RIVER_POLL_ONLY=false may fail behind transaction poolers; consider --poll-only")
+				logger.Warn("BRONZE_DB_SIMPLE_PROTOCOL=true with BRONZE_RIVER_POLL_ONLY=false may fail behind transaction poolers; consider --poll-only")
 			}
 
 			parentCtx := cmd.Context()
@@ -105,7 +105,7 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 				return fmt.Errorf("init ledger normalizer: %w", err)
 			}
 
-			logger.Info("starting baas worker",
+			logger.Info("starting bronze worker",
 				slog.String("version", buildinfo.Version),
 				slog.String("river_schema", cfg.RiverSchema),
 				slog.Bool("poll_only", cfg.RiverPollOnly),
@@ -120,7 +120,7 @@ func newWorkerCmd(rootOpts *rootOptions) *cobra.Command {
 			<-sigCtx.Done()
 			// Restore default signal handlers immediately so a second signal force-exits a stuck drain.
 			stop()
-			logger.Info("stopping baas worker")
+			logger.Info("stopping bronze worker")
 
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), cfg.ShutdownTimeout)
 			defer cancel()

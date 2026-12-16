@@ -11,14 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/edward-sf/baas.to/internal/config"
+	"github.com/living-metal/bronze/internal/config"
 )
 
 func TestParsePoolConfig(t *testing.T) {
 	t.Parallel()
 
 	cfg, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL:       config.Secret("postgres://baas_app:dev@127.0.0.1:5432/baas?sslmode=disable"),
+		DatabaseURL:       config.Secret("postgres://bronze_app:dev@127.0.0.1:5432/bronze?sslmode=disable"),
 		SimpleProtocol:    true,
 		MaxConns:          15,
 		MinConns:          3,
@@ -42,7 +42,7 @@ func TestParsePoolConfigPreservesDSNMinConnsWhenUnset(t *testing.T) {
 	t.Parallel()
 
 	cfg, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL: config.Secret("postgres://baas_app:dev@127.0.0.1:5432/baas?pool_min_conns=4&pool_max_conns=12"),
+		DatabaseURL: config.Secret("postgres://bronze_app:dev@127.0.0.1:5432/bronze?pool_min_conns=4&pool_max_conns=12"),
 	})
 	if err != nil {
 		t.Fatalf("ParsePoolConfig() error = %v", err)
@@ -59,19 +59,19 @@ func TestParsePoolConfigValidationAndNoPasswordLeak(t *testing.T) {
 		t.Fatal("expected error for empty DatabaseURL")
 	}
 	if _, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL: config.Secret("postgres://baas_app:dev@127.0.0.1:5432/baas"),
+		DatabaseURL: config.Secret("postgres://bronze_app:dev@127.0.0.1:5432/bronze"),
 		MaxConns:    -1,
 	}); err == nil {
 		t.Fatal("expected error for negative MaxConns")
 	}
 	if _, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL: config.Secret("postgres://baas_app:dev@127.0.0.1:5432/baas"),
+		DatabaseURL: config.Secret("postgres://bronze_app:dev@127.0.0.1:5432/bronze"),
 		MinConns:    -1,
 	}); err == nil {
 		t.Fatal("expected error for negative MinConns")
 	}
 	if _, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL: config.Secret("postgres://baas_app:dev@127.0.0.1:5432/baas"),
+		DatabaseURL: config.Secret("postgres://bronze_app:dev@127.0.0.1:5432/bronze"),
 		MaxConns:    5,
 		MinConns:    10,
 	}); err == nil {
@@ -80,7 +80,7 @@ func TestParsePoolConfigValidationAndNoPasswordLeak(t *testing.T) {
 
 	const syntheticPass = "synthetic_pw_%ZZ_must_not_leak"
 	_, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL: config.Secret("postgres://baas_app:" + syntheticPass + "@127.0.0.1:5432/baas"),
+		DatabaseURL: config.Secret("postgres://bronze_app:" + syntheticPass + "@127.0.0.1:5432/bronze"),
 	})
 	if err == nil {
 		t.Fatal("expected error for malformed DatabaseURL")
@@ -123,7 +123,7 @@ func TestHasSQLMigrations(t *testing.T) {
 	if _, err := hasSQLMigrations(failingFS{}); err == nil {
 		t.Fatal("expected error for unreadable migrations filesystem")
 	}
-	if _, err := hasSQLMigrations(os.DirFS("/nonexistent-baas-migrations-dir")); err == nil {
+	if _, err := hasSQLMigrations(os.DirFS("/nonexistent-bronze-migrations-dir")); err == nil {
 		t.Fatal("expected error for nonexistent migrations directory")
 	}
 }

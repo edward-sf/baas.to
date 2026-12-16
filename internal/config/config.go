@@ -1,4 +1,4 @@
-// Package config loads and validates runtime configuration for the baas binary.
+// Package config loads and validates runtime configuration for the bronze binary.
 package config
 
 import (
@@ -71,7 +71,7 @@ func (s Secret) MarshalJSON() ([]byte, error) {
 	return json.Marshal(redactedValue)
 }
 
-// Config holds validated runtime configuration for baas commands.
+// Config holds validated runtime configuration for bronze commands.
 type Config struct {
 	HTTPAddr           string
 	ReadHeaderTimeout  time.Duration
@@ -133,69 +133,69 @@ func LoadFromEnv() (Config, error) {
 func Load(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Defaults()
 
-	if v, ok := lookupNonEmpty(lookup, "BAAS_HTTP_ADDR"); ok {
+	if v, ok := lookupNonEmpty(lookup, "BRONZE_HTTP_ADDR"); ok {
 		cfg.HTTPAddr = v
 	}
-	if v, ok := lookupNonEmpty(lookup, "BAAS_LOG_LEVEL"); ok {
+	if v, ok := lookupNonEmpty(lookup, "BRONZE_LOG_LEVEL"); ok {
 		cfg.LogLevel = strings.ToLower(v)
 	}
-	if v, ok := lookupNonEmpty(lookup, "BAAS_LOG_FORMAT"); ok {
+	if v, ok := lookupNonEmpty(lookup, "BRONZE_LOG_FORMAT"); ok {
 		cfg.LogFormat = strings.ToLower(v)
 	}
-	if v, ok := lookupNonEmpty(lookup, "BAAS_DATABASE_URL"); ok {
+	if v, ok := lookupNonEmpty(lookup, "BRONZE_DATABASE_URL"); ok {
 		cfg.DatabaseURL = Secret(v)
 	}
-	if v, ok := lookupNonEmpty(lookup, "BAAS_MIGRATOR_DATABASE_URL"); ok {
+	if v, ok := lookupNonEmpty(lookup, "BRONZE_MIGRATOR_DATABASE_URL"); ok {
 		cfg.MigratorDatabaseURL = Secret(v)
 	}
-	if v, ok := lookupNonEmpty(lookup, "BAAS_RIVER_SCHEMA"); ok {
+	if v, ok := lookupNonEmpty(lookup, "BRONZE_RIVER_SCHEMA"); ok {
 		cfg.RiverSchema = v
 	}
-	if v, ok := lookupNonEmpty(lookup, "BAAS_ENCRYPTION_KEY"); ok {
+	if v, ok := lookupNonEmpty(lookup, "BRONZE_ENCRYPTION_KEY"); ok {
 		cfg.EncryptionKey = Secret(v)
 	}
-	if v, ok := lookupNonEmpty(lookup, "BAAS_REDIS_URL"); ok {
+	if v, ok := lookupNonEmpty(lookup, "BRONZE_REDIS_URL"); ok {
 		cfg.RedisURL = Secret(v)
 	}
 
 	var err error
-	if cfg.DBSimpleProtocol, err = parseBoolEnv(lookup, "BAAS_DB_SIMPLE_PROTOCOL", cfg.DBSimpleProtocol); err != nil {
+	if cfg.DBSimpleProtocol, err = parseBoolEnv(lookup, "BRONZE_DB_SIMPLE_PROTOCOL", cfg.DBSimpleProtocol); err != nil {
 		return Config{}, err
 	}
-	if cfg.RiverPollOnly, err = parseBoolEnv(lookup, "BAAS_RIVER_POLL_ONLY", cfg.RiverPollOnly); err != nil {
+	if cfg.RiverPollOnly, err = parseBoolEnv(lookup, "BRONZE_RIVER_POLL_ONLY", cfg.RiverPollOnly); err != nil {
 		return Config{}, err
 	}
-	if cfg.DBMaxConns, err = parseInt32Env(lookup, "BAAS_DB_MAX_CONNS", cfg.DBMaxConns); err != nil {
+	if cfg.DBMaxConns, err = parseInt32Env(lookup, "BRONZE_DB_MAX_CONNS", cfg.DBMaxConns); err != nil {
 		return Config{}, err
 	}
-	if cfg.DBMinConns, err = parseInt32Env(lookup, "BAAS_DB_MIN_CONNS", cfg.DBMinConns); err != nil {
+	if cfg.DBMinConns, err = parseInt32Env(lookup, "BRONZE_DB_MIN_CONNS", cfg.DBMinConns); err != nil {
 		return Config{}, err
 	}
-	if cfg.EncryptionKeyVersion, err = parseInt32Env(lookup, "BAAS_ENCRYPTION_KEY_VERSION", cfg.EncryptionKeyVersion); err != nil {
+	if cfg.EncryptionKeyVersion, err = parseInt32Env(lookup, "BRONZE_ENCRYPTION_KEY_VERSION", cfg.EncryptionKeyVersion); err != nil {
 		return Config{}, err
 	}
-	if cfg.MaxIngestBodyBytes, err = parseInt64Env(lookup, "BAAS_MAX_INGEST_BODY_BYTES", cfg.MaxIngestBodyBytes); err != nil {
+	if cfg.MaxIngestBodyBytes, err = parseInt64Env(lookup, "BRONZE_MAX_INGEST_BODY_BYTES", cfg.MaxIngestBodyBytes); err != nil {
 		return Config{}, err
 	}
-	if cfg.ReadHeaderTimeout, err = parseDurationEnv(lookup, "BAAS_HTTP_READ_HEADER_TIMEOUT", cfg.ReadHeaderTimeout); err != nil {
+	if cfg.ReadHeaderTimeout, err = parseDurationEnv(lookup, "BRONZE_HTTP_READ_HEADER_TIMEOUT", cfg.ReadHeaderTimeout); err != nil {
 		return Config{}, err
 	}
-	if cfg.ReadTimeout, err = parseDurationEnv(lookup, "BAAS_HTTP_READ_TIMEOUT", cfg.ReadTimeout); err != nil {
+	if cfg.ReadTimeout, err = parseDurationEnv(lookup, "BRONZE_HTTP_READ_TIMEOUT", cfg.ReadTimeout); err != nil {
 		return Config{}, err
 	}
-	if cfg.WriteTimeout, err = parseDurationEnv(lookup, "BAAS_HTTP_WRITE_TIMEOUT", cfg.WriteTimeout); err != nil {
+	if cfg.WriteTimeout, err = parseDurationEnv(lookup, "BRONZE_HTTP_WRITE_TIMEOUT", cfg.WriteTimeout); err != nil {
 		return Config{}, err
 	}
-	if cfg.IdleTimeout, err = parseDurationEnv(lookup, "BAAS_HTTP_IDLE_TIMEOUT", cfg.IdleTimeout); err != nil {
+	if cfg.IdleTimeout, err = parseDurationEnv(lookup, "BRONZE_HTTP_IDLE_TIMEOUT", cfg.IdleTimeout); err != nil {
 		return Config{}, err
 	}
-	if cfg.ShutdownTimeout, err = parseDurationEnv(lookup, "BAAS_SHUTDOWN_TIMEOUT", cfg.ShutdownTimeout); err != nil {
+	if cfg.ShutdownTimeout, err = parseDurationEnv(lookup, "BRONZE_SHUTDOWN_TIMEOUT", cfg.ShutdownTimeout); err != nil {
 		return Config{}, err
 	}
-	if cfg.SourceCacheTTL, err = parseDurationEnv(lookup, "BAAS_SOURCE_CACHE_TTL", cfg.SourceCacheTTL); err != nil {
+	if cfg.SourceCacheTTL, err = parseDurationEnv(lookup, "BRONZE_SOURCE_CACHE_TTL", cfg.SourceCacheTTL); err != nil {
 		return Config{}, err
 	}
-	if cfg.SourceRefreshCooldown, err = parseDurationEnv(lookup, "BAAS_SOURCE_REFRESH_COOLDOWN", cfg.SourceRefreshCooldown); err != nil {
+	if cfg.SourceRefreshCooldown, err = parseDurationEnv(lookup, "BRONZE_SOURCE_REFRESH_COOLDOWN", cfg.SourceRefreshCooldown); err != nil {
 		return Config{}, err
 	}
 
@@ -208,41 +208,41 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 // Validate checks configuration invariants and returns an error if invalid.
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.HTTPAddr) == "" {
-		return errors.New("BAAS_HTTP_ADDR must not be empty")
+		return errors.New("BRONZE_HTTP_ADDR must not be empty")
 	}
 	if c.ReadHeaderTimeout <= 0 || c.ReadTimeout <= 0 || c.WriteTimeout <= 0 || c.IdleTimeout <= 0 || c.ShutdownTimeout <= 0 {
 		return errors.New("HTTP and shutdown timeouts must be positive")
 	}
 	if c.MaxIngestBodyBytes <= 0 {
-		return errors.New("BAAS_MAX_INGEST_BODY_BYTES must be positive")
+		return errors.New("BRONZE_MAX_INGEST_BODY_BYTES must be positive")
 	}
 	switch strings.ToLower(c.LogLevel) {
 	case "debug", "info", "warn", "error":
 	default:
-		return fmt.Errorf("invalid BAAS_LOG_LEVEL %q: must be debug, info, warn, or error", c.LogLevel)
+		return fmt.Errorf("invalid BRONZE_LOG_LEVEL %q: must be debug, info, warn, or error", c.LogLevel)
 	}
 	switch strings.ToLower(c.LogFormat) {
 	case "json", "text":
 	default:
-		return fmt.Errorf("invalid BAAS_LOG_FORMAT %q: must be json or text", c.LogFormat)
+		return fmt.Errorf("invalid BRONZE_LOG_FORMAT %q: must be json or text", c.LogFormat)
 	}
 	if c.DBMaxConns <= 0 {
-		return errors.New("BAAS_DB_MAX_CONNS must be positive")
+		return errors.New("BRONZE_DB_MAX_CONNS must be positive")
 	}
 	if c.DBMinConns < 0 || c.DBMinConns > c.DBMaxConns {
-		return errors.New("BAAS_DB_MIN_CONNS must be between 0 and BAAS_DB_MAX_CONNS")
+		return errors.New("BRONZE_DB_MIN_CONNS must be between 0 and BRONZE_DB_MAX_CONNS")
 	}
 	if !postgresIdentifierPattern.MatchString(c.RiverSchema) {
-		return fmt.Errorf("invalid BAAS_RIVER_SCHEMA %q: must match ^[a-z_][a-z0-9_]*$", c.RiverSchema)
+		return fmt.Errorf("invalid BRONZE_RIVER_SCHEMA %q: must match ^[a-z_][a-z0-9_]*$", c.RiverSchema)
 	}
 	if c.EncryptionKeyVersion <= 0 {
-		return errors.New("BAAS_ENCRYPTION_KEY_VERSION must be positive")
+		return errors.New("BRONZE_ENCRYPTION_KEY_VERSION must be positive")
 	}
 	if c.SourceCacheTTL <= 0 {
-		return errors.New("BAAS_SOURCE_CACHE_TTL must be positive")
+		return errors.New("BRONZE_SOURCE_CACHE_TTL must be positive")
 	}
 	if c.SourceRefreshCooldown <= 0 {
-		return errors.New("BAAS_SOURCE_REFRESH_COOLDOWN must be positive")
+		return errors.New("BRONZE_SOURCE_REFRESH_COOLDOWN must be positive")
 	}
 	return nil
 }

@@ -14,15 +14,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
-	"github.com/edward-sf/baas.to/internal/api"
-	"github.com/edward-sf/baas.to/internal/buildinfo"
-	"github.com/edward-sf/baas.to/internal/crypto"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/ingest"
-	"github.com/edward-sf/baas.to/internal/ledger"
-	"github.com/edward-sf/baas.to/internal/probe"
-	"github.com/edward-sf/baas.to/internal/queue"
-	"github.com/edward-sf/baas.to/internal/routing"
+	"github.com/living-metal/bronze/internal/api"
+	"github.com/living-metal/bronze/internal/buildinfo"
+	"github.com/living-metal/bronze/internal/crypto"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/ingest"
+	"github.com/living-metal/bronze/internal/ledger"
+	"github.com/living-metal/bronze/internal/probe"
+	"github.com/living-metal/bronze/internal/queue"
+	"github.com/living-metal/bronze/internal/routing"
 )
 
 const readinessPingTimeout = 3 * time.Second
@@ -32,7 +32,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Start the baas HTTP ingestion and management API server",
+		Short: "Start the bronze HTTP ingestion and management API server",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, logger, err := loadConfigAndLogger(rootOpts, cmd.ErrOrStderr())
 			if err != nil {
@@ -59,7 +59,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 				redisChecker  *probe.RedisChecker
 			)
 
-			// Validate BAAS_REDIS_URL on startup regardless of whether BAAS_DATABASE_URL is configured.
+			// Validate BRONZE_REDIS_URL on startup regardless of whether BRONZE_DATABASE_URL is configured.
 			if !cfg.RedisURL.IsEmpty() {
 				redisChecker, err = probe.NewRedisChecker(cfg.RedisURL, readinessPingTimeout)
 				if err != nil {
@@ -112,7 +112,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 						return fmt.Errorf("init ingestion service: %w", err)
 					}
 				} else {
-					logger.Warn("BAAS_ENCRYPTION_KEY is unset; POST /v1/ingest/{source_id}, POST /v1/routes, and /readyz will return 503 until configured")
+					logger.Warn("BRONZE_ENCRYPTION_KEY is unset; POST /v1/ingest/{source_id}, POST /v1/routes, and /readyz will return 503 until configured")
 				}
 
 				routingStore, err = routing.NewPostgresStore(pool, keyring)
@@ -125,7 +125,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 						Name: "ingestion",
 						Check: func(_ context.Context) error {
 							if ingester == nil {
-								return errors.New("BAAS_ENCRYPTION_KEY is not configured")
+								return errors.New("BRONZE_ENCRYPTION_KEY is not configured")
 							}
 							return nil
 						},
@@ -161,7 +161,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 
 			errCh := make(chan error, 1)
 			go func() {
-				logger.Info("starting baas HTTP server",
+				logger.Info("starting bronze HTTP server",
 					slog.String("addr", cfg.HTTPAddr),
 					slog.String("version", buildinfo.Version),
 					slog.Bool("db_configured", pool != nil),
@@ -181,7 +181,7 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 			case <-ctx.Done():
 				// Restore default signal handlers immediately so a second signal force-exits a stuck drain.
 				stop()
-				logger.Info("shutting down baas HTTP server")
+				logger.Info("shutting down bronze HTTP server")
 				shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 				defer cancel()
 
@@ -199,6 +199,6 @@ func newServeCmd(rootOpts *rootOptions) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&addr, "addr", "", "HTTP listen address (overrides BAAS_HTTP_ADDR)")
+	cmd.Flags().StringVar(&addr, "addr", "", "HTTP listen address (overrides BRONZE_HTTP_ADDR)")
 	return cmd
 }

@@ -94,4 +94,4 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/edward-sf/baas.to
+        - github.com/living-metal/bronze

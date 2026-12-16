@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in baas.to ingestion, adapters, ledger, routing, CLI, or dashboard
+description: Report a bug in Bronze ingestion, adapters, ledger, routing, CLI, or dashboard
 labels: ["bug"]
 body:
   - type: textarea
@@ -18,7 +18,7 @@ body:
         - Provider Adapters & Canonical Normalization
         - Postgres Schema / Ledger / RLS
         - Fan-Out Routing / SSRF Guard / Circuit Breaker / DLQ
-        - Developer CLI (baas)
+        - Developer CLI (bronze)
         - Embedded Web Dashboard
         - Deployment / DevOps
     validations:

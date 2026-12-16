@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/edward-sf/baas.to/internal/domain"
+	"github.com/living-metal/bronze/internal/domain"
 )
 
 const (

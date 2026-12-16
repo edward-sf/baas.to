@@ -16,8 +16,8 @@ func TestAPIKeyGenerationParsingAndHashing(t *testing.T) {
 		env        string
 		wantPrefix string
 	}{
-		{env: "live", wantPrefix: "baas_live_"},
-		{env: "sandbox", wantPrefix: "baas_test_"},
+		{env: "live", wantPrefix: "brz_live_"},
+		{env: "sandbox", wantPrefix: "brz_test_"},
 	} {
 		plaintext, prefix, salt, hash, err := GenerateAPIKey(tc.env)
 		if err != nil {
@@ -63,13 +63,13 @@ func TestAPIKeyGenerationParsingAndHashing(t *testing.T) {
 		"",
 		"   ",
 		"other_live_12345678_secretvalue1234",
-		"baas_prod_12345678_secretvalue1234",
-		"baas_live_abc_secretvalue1234", // prefix too short (<4)
-		"baas_live_12345678901234567_secretvalue1234", // prefix too long (>16)
-		"baas_live_1234_short",                        // secret too short (<8)
-		"baas_live_1234-5678_secretvalue1234",         // non-alnum prefix
-		"baas_live_12345678_secret with space",
-		" baas_live_12345678_secretvalue1234",
+		"brz_prod_12345678_secretvalue1234",
+		"brz_live_abc_secretvalue1234", // prefix too short (<4)
+		"brz_live_12345678901234567_secretvalue1234", // prefix too long (>16)
+		"brz_live_1234_short",                        // secret too short (<8)
+		"brz_live_1234-5678_secretvalue1234",         // non-alnum prefix
+		"brz_live_12345678_secret with space",
+		" brz_live_12345678_secretvalue1234",
 	}
 	for _, tok := range badTokens {
 		if _, err := ParseAPIKeyPrefix(tok); !errors.Is(err, ErrInvalidAPIKeyFormat) {
