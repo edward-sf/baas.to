@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/logging"
-	"github.com/edward-sf/baas.to/internal/routing"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/logging"
+	"github.com/living-metal/bronze/internal/routing"
 )
 
 type stubRoutingStore struct {
@@ -64,7 +64,7 @@ func (s *stubRoutingStore) CreateRoute(_ context.Context, tenantCtx db.TenantCon
 	s.routes[id] = rec
 	return routing.CreatedRouteRecord{
 		RouteRecord:   rec,
-		SigningSecret: "baas_sig_synthetic_onetime_secret_value_0001",
+		SigningSecret: "brz_sig_synthetic_onetime_secret_value_0001",
 	}, nil
 }
 
@@ -168,9 +168,9 @@ func TestRoutingDeliveriesAndDLQEndpointsAuthScopesAndCRUD(t *testing.T) {
 	http200 := int32(200)
 	http500 := int32(500)
 
-	readToken := "baas_live_synrtread_syntheticsecretreadtokenval"
-	adminToken := "baas_live_synrtadm_syntheticsecretadmintokenval"
-	ingestToken := "baas_live_synrting_syntheticsecretingesttokenvl"
+	readToken := "brz_live_synrtread_syntheticsecretreadtokenval"
+	adminToken := "brz_live_synrtadm_syntheticsecretadmintokenval"
+	ingestToken := "brz_live_synrting_syntheticsecretingesttokenvl"
 
 	store := &stubRoutingStore{
 		encryptionReady: true,
@@ -199,7 +199,7 @@ func TestRoutingDeliveriesAndDLQEndpointsAuthScopesAndCRUD(t *testing.T) {
 				RouteID:          inUseRouteID,
 				CanonicalEventID: evID,
 				DeliveryID:       uuid.Must(uuid.NewV7()),
-				IdempotencyKey:   "baas_idem_1",
+				IdempotencyKey:   "brz_idem_1",
 				AttemptNumber:    1,
 				Status:           "succeeded",
 				HTTPStatus:       &http200,
@@ -363,7 +363,7 @@ func TestRoutingDeliveriesAndDLQEndpointsAuthScopesAndCRUD(t *testing.T) {
 	if rec := doReq(http.MethodPost, "/v1/routes", adminToken, `{"name":"FloatBad","target_url":"https://hooks.example.com/f","filter":{"min_amount_minor":100.5}}`); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("float min_amount_minor status = %d, want 422 (body=%s)", rec.Code, rec.Body.String())
 	}
-	callerSecret := "baas_sig_custom_caller_supplied_secret_123456"
+	callerSecret := "brz_sig_custom_caller_supplied_secret_123456"
 	bigIntRec := doReq(http.MethodPost, "/v1/routes", adminToken, `{"name":"BigInt","target_url":"https://hooks.example.com/big","signing_secret":"`+callerSecret+`","filter":{"min_amount_minor":9007199254740993}}`)
 	if bigIntRec.Code != http.StatusCreated {
 		t.Fatalf("POST >2^53 int64 filter status = %d, body = %s", bigIntRec.Code, bigIntRec.Body.String())

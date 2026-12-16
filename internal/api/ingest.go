@@ -13,8 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/ingest"
-	"github.com/edward-sf/baas.to/internal/logging"
+	"github.com/living-metal/bronze/internal/ingest"
+	"github.com/living-metal/bronze/internal/logging"
 )
 
 const (

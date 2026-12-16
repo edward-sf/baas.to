@@ -1,6 +1,6 @@
 # Contributing & DevOps Conventions
 
-Welcome to `baas.to`! This document establishes the repository workflow, branch naming, commit conventions, and branch protection standards used to take `baas.to` cleanly to `v1.0.0` and beyond.
+Welcome to **Bronze** (`github.com/living-metal/bronze`)! This document establishes the repository workflow, branch naming, commit conventions, and branch protection standards used to take Bronze cleanly to `v1.0.0` and beyond.
 
 ---
 
@@ -90,7 +90,7 @@ Before requesting review or merging a PR, verify:
 2. PR links the relevant issue (`Closes #N` or `Refs #N`).
 3. **Financial & Security Invariants** (when touching application code):
    - No floating-point types used for money (`int64` / `BIGINT` minor units + ISO-4217 `currency` only).
-   - Tenant-scoped tables include `tenant_id`, `environment`, and `FORCE ROW LEVEL SECURITY` tested under the `baas_app` (`NOBYPASSRLS`) role.
+   - Tenant-scoped tables include `tenant_id`, `environment`, and `FORCE ROW LEVEL SECURITY` tested under the `bronze_app` (`NOBYPASSRLS`) role.
    - All cryptographic comparisons use constant-time equality (`crypto/subtle.ConstantTimeCompare`).
    - Outbound HTTP clients use the `net.Dialer.Control` SSRF guard and disable redirects.
    - No raw secrets, real account IDs, or unscrubbed PII in fixtures or logs.
@@ -100,7 +100,7 @@ Before requesting review or merging a PR, verify:
 
 ## 6. Versioning & Releases
 
-`baas.to` follows [Semantic Versioning 2.0.0](https://semver.org/):
+**Bronze** follows [Semantic Versioning 2.0.0](https://semver.org/):
 
 - `v0.1.0` – `v0.5.0`: Vertical pre-GA milestones leading to feature completion.
 - `v1.0.0-rc.1`: Feature-complete release candidate for load testing and security audit sign-off.

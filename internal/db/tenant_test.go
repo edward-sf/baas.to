@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/edward-sf/baas.to/internal/config"
+	"github.com/living-metal/bronze/internal/config"
 )
 
 type stubRow struct{ err error }
@@ -97,7 +97,7 @@ func TestTenantTxAndBootstrapInputValidation(t *testing.T) {
 	if _, err := ResolveSourceContext(ctx, q, uuid.Nil); err == nil || !strings.Contains(err.Error(), "source_id") {
 		t.Fatalf("ResolveSourceContext(nil id) err = %v, want source_id error", err)
 	}
-	if _, err := AuthenticateAPIKey(ctx, nil, "baas_live_aaaa"); err == nil || !strings.Contains(err.Error(), "querier") {
+	if _, err := AuthenticateAPIKey(ctx, nil, "brz_live_aaaa"); err == nil || !strings.Contains(err.Error(), "querier") {
 		t.Fatalf("AuthenticateAPIKey(nil q) err = %v, want querier error", err)
 	}
 	if _, err := AuthenticateAPIKey(ctx, q, "   "); err == nil || !strings.Contains(err.Error(), "key_prefix") {
@@ -190,7 +190,7 @@ func TestParsePoolConfigConnectTimeout(t *testing.T) {
 	t.Parallel()
 
 	cfg, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL: config.Secret("postgres://baas_app:dev@127.0.0.1:5432/baas?sslmode=disable"),
+		DatabaseURL: config.Secret("postgres://bronze_app:dev@127.0.0.1:5432/bronze?sslmode=disable"),
 	})
 	if err != nil {
 		t.Fatalf("ParsePoolConfig() error = %v", err)
@@ -200,7 +200,7 @@ func TestParsePoolConfigConnectTimeout(t *testing.T) {
 	}
 
 	dsnTimeout, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL: config.Secret("postgres://baas_app:dev@127.0.0.1:5432/baas?sslmode=disable&connect_timeout=7"),
+		DatabaseURL: config.Secret("postgres://bronze_app:dev@127.0.0.1:5432/bronze?sslmode=disable&connect_timeout=7"),
 	})
 	if err != nil {
 		t.Fatalf("ParsePoolConfig(dsn connect_timeout) error = %v", err)
@@ -210,7 +210,7 @@ func TestParsePoolConfigConnectTimeout(t *testing.T) {
 	}
 
 	custom, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL:    config.Secret("postgres://baas_app:dev@127.0.0.1:5432/baas?sslmode=disable&connect_timeout=7"),
+		DatabaseURL:    config.Secret("postgres://bronze_app:dev@127.0.0.1:5432/bronze?sslmode=disable&connect_timeout=7"),
 		ConnectTimeout: 4 * time.Second,
 	})
 	if err != nil {
@@ -221,7 +221,7 @@ func TestParsePoolConfigConnectTimeout(t *testing.T) {
 	}
 
 	if _, err := ParsePoolConfig(PoolConfig{
-		DatabaseURL:    config.Secret("postgres://baas_app:dev@127.0.0.1:5432/baas?sslmode=disable"),
+		DatabaseURL:    config.Secret("postgres://bronze_app:dev@127.0.0.1:5432/bronze?sslmode=disable"),
 		ConnectTimeout: -1 * time.Second,
 	}); err == nil {
 		t.Fatal("expected error for negative ConnectTimeout")

@@ -1,4 +1,4 @@
-title = "baas.to gitleaks configuration"
+title = "Bronze gitleaks configuration"
 
 [extend]
 useDefault = true

@@ -13,8 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/config"
-	"github.com/edward-sf/baas.to/internal/logging"
+	"github.com/living-metal/bronze/internal/config"
+	"github.com/living-metal/bronze/internal/logging"
 )
 
 func TestHealthzAndReadyz(t *testing.T) {

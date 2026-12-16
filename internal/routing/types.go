@@ -14,9 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/domain"
-	"github.com/edward-sf/baas.to/internal/ledger"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/domain"
+	"github.com/living-metal/bronze/internal/ledger"
 )
 
 const (
@@ -217,7 +217,7 @@ type RouteRecord struct {
 }
 
 // CreatedRouteRecord is returned once on POST /v1/routes and includes the one-time
-// plaintext outbound signing secret used to verify X-Baas-Signature.
+// plaintext outbound signing secret used to verify X-Bronze-Signature.
 type CreatedRouteRecord struct {
 	RouteRecord
 	SigningSecret string `json:"signing_secret" doc:"One-time plaintext outbound webhook signing secret (stored encrypted with AES-256-GCM; never returned again)."`
@@ -314,8 +314,8 @@ type DeliveryAttemptRecord struct {
 	Environment      string    `json:"environment" enum:"sandbox,live" doc:"Execution environment (sandbox or live)."`
 	RouteID          uuid.UUID `json:"route_id" format:"uuid" doc:"Target route UUID."`
 	CanonicalEventID uuid.UUID `json:"canonical_event_id" format:"uuid" doc:"Canonical event UUID being delivered."`
-	DeliveryID       uuid.UUID `json:"delivery_id" format:"uuid" doc:"Per-attempt delivery UUID sent in X-Baas-Delivery-Id."`
-	IdempotencyKey   string    `json:"idempotency_key" doc:"Stable idempotency key sent in X-Baas-Idempotency-Key across retries and replays."`
+	DeliveryID       uuid.UUID `json:"delivery_id" format:"uuid" doc:"Per-attempt delivery UUID sent in X-Bronze-Delivery-Id."`
+	IdempotencyKey   string    `json:"idempotency_key" doc:"Stable idempotency key sent in X-Bronze-Idempotency-Key across retries and replays."`
 	AttemptNumber    int32     `json:"attempt_number" minimum:"1" doc:"1-indexed delivery attempt count."`
 	Status           string    `json:"status" enum:"succeeded,failed,rate_limited,circuit_open" doc:"Outcome status of the attempt."`
 	HTTPStatus       *int32    `json:"http_status,omitempty" minimum:"100" maximum:"599" doc:"Downstream HTTP response status code when an HTTP response was received."`
@@ -471,7 +471,7 @@ func ValidateSigningSecret(secret string) error {
 	return nil
 }
 
-// ValidateHeaders validates custom outbound HTTP headers and blocks hop-by-hop and X-Baas-* reserved headers.
+// ValidateHeaders validates custom outbound HTTP headers and blocks hop-by-hop and X-Bronze-* reserved headers.
 func ValidateHeaders(headers map[string]string) (map[string]string, error) {
 	if len(headers) == 0 {
 		return map[string]string{}, nil
@@ -693,7 +693,7 @@ func isValidHTTPHeaderToken(name string) bool {
 }
 
 func isReservedOutboundHeader(lowerName string) bool {
-	if strings.HasPrefix(lowerName, "x-baas-") || strings.HasPrefix(lowerName, "proxy-") {
+	if strings.HasPrefix(lowerName, "x-bronze-") || strings.HasPrefix(lowerName, "proxy-") {
 		return true
 	}
 	switch lowerName {

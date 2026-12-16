@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
-	"github.com/edward-sf/baas.to/internal/logging"
+	"github.com/living-metal/bronze/internal/logging"
 )
 
 // NormalizeRawEventKind is the stable persisted River job kind for raw webhook normalization.

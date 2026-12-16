@@ -12,9 +12,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/domain"
-	"github.com/edward-sf/baas.to/internal/ledger"
-	"github.com/edward-sf/baas.to/internal/logging"
+	"github.com/living-metal/bronze/internal/domain"
+	"github.com/living-metal/bronze/internal/ledger"
+	"github.com/living-metal/bronze/internal/logging"
 )
 
 const bearerSecuritySchemeName = "bearerAuth"
@@ -96,7 +96,7 @@ func (s *Server) registerLedgerRoutes(store ledger.QueryStore) {
 		Type:         "http",
 		Scheme:       "bearer",
 		BearerFormat: "opaque",
-		Description:  "Tenant- and environment-scoped API key (baas_live_... or baas_test_...) with `read`, `replay`, or `admin` scope.",
+		Description:  "Tenant- and environment-scoped API key (brz_live_... or brz_test_...) with `read`, `replay`, or `admin` scope.",
 	}
 
 	bearerSecurity := []map[string][]string{

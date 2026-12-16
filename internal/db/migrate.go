@@ -28,7 +28,7 @@ type MigrateOptions struct {
 
 // MigrateUp runs pending application migrations via goose and River queue
 // migrations via rivermigrate inside the configured River schema.
-// Both must be executed using the baas_migrator role.
+// Both must be executed using the bronze_migrator role.
 func MigrateUp(ctx context.Context, pool *pgxpool.Pool, opts MigrateOptions) error {
 	if pool == nil {
 		return errors.New("postgres pool must not be nil")

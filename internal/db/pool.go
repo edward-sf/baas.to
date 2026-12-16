@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/edward-sf/baas.to/internal/config"
+	"github.com/living-metal/bronze/internal/config"
 )
 
 // DefaultConnectTimeout bounds startup TCP connection and ping checks in NewPool.

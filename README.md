@@ -1,14 +1,14 @@
-# BaaS.to
+# Bronze
 
-**The Open-Source Financial Webhook Hub.**
+**The Open-Source Financial Webhook Hub — by [Living Metal](https://livingmetal.dev).**
 
-*BaaS to your stack: zero-drop webhook ingestion, canonical transaction normalization, immutable Postgres ledger recording, and reliable fan-out routing for embedded finance—shipped as a single Go binary.*
+*Zero-drop webhook ingestion, canonical transaction normalization, immutable Postgres ledger recording, and reliable fan-out routing for embedded finance—shipped as a single Go binary.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 ---
 
-## Why `baas.to`?
+## Why `bronze`?
 
 Teams building on payment gateways and Banking-as-a-Service (BaaS) platforms keep rebuilding the same fragile, high-stakes webhook plumbing:
 
@@ -17,7 +17,7 @@ Teams building on payment gateways and Banking-as-a-Service (BaaS) platforms kee
 - **Provider schemas fragment downstream code** — even within Stripe (Payments vs. Connect vs. Treasury), payload shapes diverge, and adding a second BaaS provider forces every internal service to learn a new dialect.
 - **Incident recovery is risky** — replaying failed events safely without double-crediting accounts requires an immutable raw + canonical audit log and a structured Dead-Letter Queue (DLQ).
 
-`baas.to` solves this as a dedicated, MIT-licensed, multi-tenant **Financial Webhook Control Plane** you can self-host with Postgres alone—or run as a hosted service at `baas.to`.
+**Bronze** solves this as a dedicated, MIT-licensed, multi-tenant **Financial Webhook Control Plane** you can self-host with Postgres alone—or run as a hosted service on [livingmetal.dev](https://livingmetal.dev).
 
 ---
 
@@ -30,7 +30,7 @@ flowchart LR
         Custom["Custom HMAC / BaaS Providers"]
     end
 
-    subgraph Binary["Single Go Binary (baas)"]
+    subgraph Binary["Single Go Binary (bronze)"]
         subgraph Edge["Ingestion API (chi + Huma)"]
             Ingest["POST /v1/ingest/{source_id}"]
             Verify["Signature Verify & Replay Guard"]
@@ -89,8 +89,8 @@ flowchart LR
 - **Zero-Drop Transactional Ingestion:** Plain `chi` raw-body ingestion (`http.MaxBytesReader`) paired with `Huma` OpenAPI 3.1 management APIs, constant-time signature verification, dual-secret rotation, AES-256-GCM secret encryption, and atomic `raw_event_dedup` + `raw_events` + **River** job insertion in a single Postgres transaction—eliminating dual-write crash windows.
 - **Pluggable Provider Adapters:** Out-of-the-box **Stripe** (Payments, Connect, Treasury) and **Generic Custom HMAC** (declarative JSONPath mapping) adapters behind a clean Go `ProviderAdapter` interface.
 - **Canonical Financial Model & Immutable Ledger:** Exact integer minor-unit arithmetic (`BIGINT` + ISO-4217 `CHAR(3)`), split append-only **`ledger_entries`** + projected **`transactions`** state table, UUIDv7 + partition-ready event tables, and PostgreSQL Row-Level Security (RLS) with strict role separation.
-- **Resilient Fan-Out Routing & DLQ:** Declarative event filters, `net.Dialer.Control` DNS-rebinding-proof SSRF protection, signed outbound deliveries (`X-Baas-Signature`), per-route rate limits (in-memory or optional Valkey/Redis), exponential backoff with jitter, circuit breakers, and selective/bulk DLQ replay with dry-run previews.
-- **Single-Binary CLI & Embedded Dashboard:** One `baas` binary runs `baas serve`, `baas worker`, `baas migrate`, `baas simulate`, `baas routes apply`, and `baas dlq replay`, plus an optionally embedded Vite + React + TypeScript observability UI (`//go:build embed_ui`) with zero Node.js runtime in production.
+- **Resilient Fan-Out Routing & DLQ:** Declarative event filters, `net.Dialer.Control` DNS-rebinding-proof SSRF protection, signed outbound deliveries (`X-Bronze-Signature`), per-route rate limits (in-memory or optional Valkey/Redis), exponential backoff with jitter, circuit breakers, and selective/bulk DLQ replay with dry-run previews.
+- **Single-Binary CLI & Embedded Dashboard:** One `bronze` binary runs `bronze serve`, `bronze worker`, `bronze migrate`, `bronze simulate`, `bronze routes apply`, and `bronze dlq replay`, plus an optionally embedded Vite + React + TypeScript observability UI (`//go:build embed_ui`) with zero Node.js runtime in production.
 
 ---
 

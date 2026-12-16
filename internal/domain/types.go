@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/db"
+	"github.com/living-metal/bronze/internal/db"
 )
 
 const (

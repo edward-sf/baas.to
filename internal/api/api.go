@@ -12,15 +12,15 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/edward-sf/baas.to/internal/config"
-	"github.com/edward-sf/baas.to/internal/ledger"
-	"github.com/edward-sf/baas.to/internal/logging"
-	"github.com/edward-sf/baas.to/internal/routing"
+	"github.com/living-metal/bronze/internal/config"
+	"github.com/living-metal/bronze/internal/ledger"
+	"github.com/living-metal/bronze/internal/logging"
+	"github.com/living-metal/bronze/internal/routing"
 )
 
 const (
 	// APITitle is the OpenAPI 3.1 document title.
-	APITitle = "baas.to API"
+	APITitle = "Bronze API"
 	// APIVersion is the stable OpenAPI specification version.
 	APIVersion = "0.3.0"
 )
@@ -105,7 +105,7 @@ func (s *Server) registerSystemRoutes(readiness ReadinessChecker) {
 		Method:      http.MethodGet,
 		Path:        "/healthz",
 		Summary:     "Liveness probe",
-		Description: "Reports whether the baas HTTP process is alive.",
+		Description: "Reports whether the bronze HTTP process is alive.",
 		Tags:        []string{"system"},
 	}, func(_ context.Context, _ *struct{}) (*HealthOutput, error) {
 		out := &HealthOutput{}

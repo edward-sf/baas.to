@@ -17,25 +17,25 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/edward-sf/baas.to/db/migrations"
-	"github.com/edward-sf/baas.to/internal/api"
-	"github.com/edward-sf/baas.to/internal/config"
-	"github.com/edward-sf/baas.to/internal/crypto"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
-	"github.com/edward-sf/baas.to/internal/routing"
+	"github.com/living-metal/bronze/db/migrations"
+	"github.com/living-metal/bronze/internal/api"
+	"github.com/living-metal/bronze/internal/config"
+	"github.com/living-metal/bronze/internal/crypto"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/db/sqlcgen"
+	"github.com/living-metal/bronze/internal/routing"
 )
 
 func setupRoutingTestPools(t *testing.T) (migratorPool, appPool *pgxpool.Pool) {
 	t.Helper()
 
-	migratorURL := os.Getenv("BAAS_TEST_MIGRATOR_DATABASE_URL")
-	appURL := os.Getenv("BAAS_TEST_APP_DATABASE_URL")
+	migratorURL := os.Getenv("BRONZE_TEST_MIGRATOR_DATABASE_URL")
+	appURL := os.Getenv("BRONZE_TEST_APP_DATABASE_URL")
 	if migratorURL == "" || appURL == "" {
-		if os.Getenv("BAAS_REQUIRE_DB_TESTS") == "1" {
-			t.Fatal("BAAS_REQUIRE_DB_TESTS=1 but BAAS_TEST_MIGRATOR_DATABASE_URL or BAAS_TEST_APP_DATABASE_URL is unset")
+		if os.Getenv("BRONZE_REQUIRE_DB_TESTS") == "1" {
+			t.Fatal("BRONZE_REQUIRE_DB_TESTS=1 but BRONZE_TEST_MIGRATOR_DATABASE_URL or BRONZE_TEST_APP_DATABASE_URL is unset")
 		}
-		t.Skip("skipping postgres routing integration tests: set BAAS_TEST_MIGRATOR_DATABASE_URL and BAAS_TEST_APP_DATABASE_URL")
+		t.Skip("skipping postgres routing integration tests: set BRONZE_TEST_MIGRATOR_DATABASE_URL and BRONZE_TEST_APP_DATABASE_URL")
 	}
 
 	ctx := t.Context()
@@ -62,7 +62,7 @@ func setupRoutingTestPools(t *testing.T) (migratorPool, appPool *pgxpool.Pool) {
 		MinConns:    1,
 	})
 	if err != nil {
-		t.Fatalf("connect baas_app pool: %v", err)
+		t.Fatalf("connect bronze_app pool: %v", err)
 	}
 	t.Cleanup(appPool.Close)
 
@@ -77,8 +77,8 @@ func setupRoutingTestPools(t *testing.T) (migratorPool, appPool *pgxpool.Pool) {
 	).Scan(&roleName, &bypassRLS, &superUser); roleErr != nil {
 		t.Fatalf("inspect app role: %v", roleErr)
 	}
-	if roleName != "baas_app" || bypassRLS || superUser {
-		t.Fatalf("routing integration tests must run as baas_app (NOBYPASSRLS, NOSUPERUSER); got role=%q bypassrls=%v superuser=%v", roleName, bypassRLS, superUser)
+	if roleName != "bronze_app" || bypassRLS || superUser {
+		t.Fatalf("routing integration tests must run as bronze_app (NOBYPASSRLS, NOSUPERUSER); got role=%q bypassrls=%v superuser=%v", roleName, bypassRLS, superUser)
 	}
 
 	return migratorPool, appPool
@@ -227,7 +227,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 	if uErr := json.Unmarshal(r1Rec.Body.Bytes(), &route1); uErr != nil {
 		t.Fatalf("unmarshal route1: %v", uErr)
 	}
-	if !strings.HasPrefix(route1.SigningSecret, "baas_sig_") || route1.RateLimitBurst != 50 || route1.CircuitBreakerFailureThreshold != 3 {
+	if !strings.HasPrefix(route1.SigningSecret, "brz_sig_") || route1.RateLimitBurst != 50 || route1.CircuitBreakerFailureThreshold != 3 {
 		t.Fatalf("unexpected created route1: %+v", route1)
 	}
 
@@ -313,7 +313,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 	}
 
 	// 3. Seed a source, raw_event, canonical_event, 3 delivery_attempts (including equal-timestamp tie),
-	//    and an atomic dead_letter_events row under tenantA/live as baas_app.
+	//    and an atomic dead_letter_events row under tenantA/live as bronze_app.
 	sourceID := mustID(t)
 	rawID := mustID(t)
 	evID := mustID(t)
@@ -389,7 +389,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 				RouteID:          route1.ID,
 				CanonicalEventID: evID,
 				DeliveryID:       mustID(t),
-				IdempotencyKey:   "baas_idem_" + evID.String(),
+				IdempotencyKey:   "brz_idem_" + evID.String(),
 				AttemptNumber:    1,
 				Status:           "rate_limited",
 				HttpStatus:       &http429,
@@ -405,7 +405,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 				RouteID:          route1.ID,
 				CanonicalEventID: evID,
 				DeliveryID:       mustID(t),
-				IdempotencyKey:   "baas_idem_" + evID.String(),
+				IdempotencyKey:   "brz_idem_" + evID.String(),
 				AttemptNumber:    2,
 				Status:           "failed",
 				HttpStatus:       &http500,
@@ -422,7 +422,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 				RouteID:          route1.ID,
 				CanonicalEventID: evID,
 				DeliveryID:       mustID(t),
-				IdempotencyKey:   "baas_idem_" + evID.String(),
+				IdempotencyKey:   "brz_idem_" + evID.String(),
 				AttemptNumber:    3,
 				Status:           "circuit_open",
 				LatencyMs:        0,
@@ -496,7 +496,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 			RouteID:          route1.ID,
 			CanonicalEventID: evID,
 			DeliveryID:       mustID(t),
-			IdempotencyKey:   "baas_idem_" + evID.String(),
+			IdempotencyKey:   "brz_idem_" + evID.String(),
 			AttemptNumber:    4,
 			Status:           "failed",
 			HttpStatus:       &http500,
@@ -724,14 +724,14 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 		t.Fatalf("GET /v1/dlq/{id} status = %d", rec.Code)
 	}
 
-	// 5. Append-only & no-delete enforcement as baas_app (42501) and baas_migrator (55000).
+	// 5. Append-only & no-delete enforcement as bronze_app (42501) and bronze_migrator (55000).
 	for _, dml := range []struct {
 		label string
 		sql   string
 	}{
-		{label: "UPDATE delivery_attempts as baas_app", sql: "UPDATE public.delivery_attempts SET status = 'succeeded'"},
-		{label: "DELETE delivery_attempts as baas_app", sql: "DELETE FROM public.delivery_attempts"},
-		{label: "DELETE dead_letter_events as baas_app", sql: "DELETE FROM public.dead_letter_events"},
+		{label: "UPDATE delivery_attempts as bronze_app", sql: "UPDATE public.delivery_attempts SET status = 'succeeded'"},
+		{label: "DELETE delivery_attempts as bronze_app", sql: "DELETE FROM public.delivery_attempts"},
+		{label: "DELETE dead_letter_events as bronze_app", sql: "DELETE FROM public.dead_letter_events"},
 	} {
 		dmlErr := db.WithTenantTx(ctx, appPool, tenantALive, func(txCtx context.Context, tx pgx.Tx) error {
 			_, execErr := tx.Exec(txCtx, dml.sql)
@@ -740,9 +740,9 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 		assertPGCode(t, dmlErr, "42501", dml.label)
 	}
 	_, ownerUpdDA := migratorPool.Exec(ctx, "UPDATE public.delivery_attempts SET status = 'succeeded' WHERE tenant_id = $1", tenantA)
-	assertPGCode(t, ownerUpdDA, "55000", "UPDATE delivery_attempts as baas_migrator")
+	assertPGCode(t, ownerUpdDA, "55000", "UPDATE delivery_attempts as bronze_migrator")
 	_, ownerDelDLQ := migratorPool.Exec(ctx, "DELETE FROM public.dead_letter_events WHERE tenant_id = $1", tenantA)
-	assertPGCode(t, ownerDelDLQ, "55000", "DELETE dead_letter_events as baas_migrator")
+	assertPGCode(t, ownerDelDLQ, "55000", "DELETE dead_letter_events as bronze_migrator")
 
 	// 6. Fail-closed unset RLS context, WITH CHECK INSERT rejection, and cross-tenant / cross-environment API isolation.
 	var unsetRoutes, unsetDeliveries, unsetDLQ int
@@ -825,7 +825,7 @@ func TestRoutingIntegrationCRUDDeliveriesDLQAndRLS(t *testing.T) {
 
 	// 7. PgBouncer SimpleProtocol=true full read + write (POST/PATCH/DELETE with JSONB + uppercase HTTPS + cursor GET) check!
 	simplePool, err := db.NewPool(ctx, db.PoolConfig{
-		DatabaseURL:    config.Secret(os.Getenv("BAAS_TEST_APP_DATABASE_URL")),
+		DatabaseURL:    config.Secret(os.Getenv("BRONZE_TEST_APP_DATABASE_URL")),
 		SimpleProtocol: true,
 		MaxConns:       2,
 		MinConns:       1,

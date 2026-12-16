@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/db/sqlcgen"
 )
 
 // CanonicalEventRecord is a persisted canonical_events row returned by query APIs.
@@ -134,7 +134,7 @@ type QueryStore interface {
 	ListTransactionEntries(ctx context.Context, tenantCtx db.TenantContext, txID uuid.UUID, page PageParams) (EntryPage, error)
 }
 
-// PostgresQueryStore implements QueryStore against PostgreSQL under baas_app RLS via db.WithTenantTx.
+// PostgresQueryStore implements QueryStore against PostgreSQL under bronze_app RLS via db.WithTenantTx.
 type PostgresQueryStore struct {
 	pool *pgxpool.Pool
 }

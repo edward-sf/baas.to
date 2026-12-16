@@ -1,4 +1,4 @@
-// Package buildinfo exposes compile-time version metadata for the baas binary.
+// Package buildinfo exposes compile-time version metadata for the bronze binary.
 package buildinfo
 
 import "fmt"
@@ -12,5 +12,5 @@ var (
 
 // String returns a human-readable single-line build version string.
 func String() string {
-	return fmt.Sprintf("baas %s (commit=%s, built=%s)", Version, Commit, BuildDate)
+	return fmt.Sprintf("bronze %s (commit=%s, built=%s)", Version, Commit, BuildDate)
 }

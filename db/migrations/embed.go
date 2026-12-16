@@ -1,4 +1,4 @@
-// Package migrations embeds the sequential goose SQL migrations for the baas binary.
+// Package migrations embeds the sequential goose SQL migrations for the bronze binary.
 package migrations
 
 import "embed"

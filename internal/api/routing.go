@@ -10,9 +10,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/ledger"
-	"github.com/edward-sf/baas.to/internal/logging"
-	"github.com/edward-sf/baas.to/internal/routing"
+	"github.com/living-metal/bronze/internal/ledger"
+	"github.com/living-metal/bronze/internal/logging"
+	"github.com/living-metal/bronze/internal/routing"
 )
 
 const maxRouteManagementBodyBytes int64 = 64 << 10 // 64 KiB
@@ -24,7 +24,7 @@ type CreateRouteRequestBody struct {
 	Status                            string            `json:"status,omitempty" enum:"active,paused,disabled" default:"active" doc:"Initial operational status."`
 	PayloadFormat                     string            `json:"payload_format,omitempty" enum:"canonical,raw,both" default:"canonical" doc:"Outbound payload format sent to target_url."`
 	Filter                            routing.Filter    `json:"filter,omitempty" doc:"Declarative event filter predicate."`
-	Headers                           map[string]string `json:"headers,omitempty" doc:"Optional static custom outbound HTTP headers (reserved/X-Baas-* disallowed)."`
+	Headers                           map[string]string `json:"headers,omitempty" doc:"Optional static custom outbound HTTP headers (reserved/X-Bronze-* disallowed)."`
 	SigningSecret                     string            `json:"signing_secret,omitempty" minLength:"16" maxLength:"256" doc:"Optional caller-supplied signing secret; omitted to auto-generate a 256-bit secret."`
 	MaxAttempts                       *int32            `json:"max_attempts,omitempty" minimum:"1" maximum:"25" doc:"Maximum delivery attempts before DLQ escalation (default 8)."`
 	TimeoutMs                         *int32            `json:"timeout_ms,omitempty" minimum:"500" maximum:"60000" doc:"Per-attempt outbound HTTP timeout in milliseconds (default 10000)."`

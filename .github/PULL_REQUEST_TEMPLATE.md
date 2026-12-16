@@ -21,7 +21,7 @@ Closes #
 
 ## Financial & Security Invariants (Check all that apply)
 - [ ] No floating-point arithmetic used for monetary values (`int64` / `BIGINT` minor units + ISO-4217 currency)
-- [ ] Tenant isolation / Postgres `FORCE ROW LEVEL SECURITY` preserved under `baas_app` (`NOBYPASSRLS`)
+- [ ] Tenant isolation / Postgres `FORCE ROW LEVEL SECURITY` preserved under `bronze_app` (`NOBYPASSRLS`)
 - [ ] Constant-time signature checks & `net.Dialer.Control` SSRF protections preserved (if touching ingestion/routing)
 - [ ] No secrets, real account IDs, or unscrubbed PII in fixtures or logs
 - [ ] N/A (docs/chore only)

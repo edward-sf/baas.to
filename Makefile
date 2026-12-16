@@ -1,12 +1,12 @@
-BINARY_NAME := baas
+BINARY_NAME := bronze
 BIN_DIR := bin
 VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 BUILD_DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS := -s -w \
-	-X github.com/edward-sf/baas.to/internal/buildinfo.Version=$(VERSION) \
-	-X github.com/edward-sf/baas.to/internal/buildinfo.Commit=$(COMMIT) \
-	-X github.com/edward-sf/baas.to/internal/buildinfo.BuildDate=$(BUILD_DATE)
+	-X github.com/living-metal/bronze/internal/buildinfo.Version=$(VERSION) \
+	-X github.com/living-metal/bronze/internal/buildinfo.Commit=$(COMMIT) \
+	-X github.com/living-metal/bronze/internal/buildinfo.BuildDate=$(BUILD_DATE)
 
 OPENAPI_FILE := api/openapi.json
 
@@ -15,15 +15,15 @@ OPENAPI_FILE := api/openapi.json
 help: ## Show available make targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-build: ## Build the single baas Go binary (Node-free default)
+build: ## Build the single bronze Go binary (Node-free default)
 	@mkdir -p $(BIN_DIR)
-	go build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(BINARY_NAME) ./cmd/baas
+	go build -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/$(BINARY_NAME) ./cmd/bronze
 
 run-serve: ## Run the API server locally
-	go run ./cmd/baas serve
+	go run ./cmd/bronze serve
 
 run-worker: ## Run the River worker locally
-	go run ./cmd/baas worker
+	go run ./cmd/bronze worker
 
 lint: ## Run golangci-lint across the repository
 	golangci-lint run ./...
@@ -40,10 +40,10 @@ test: ## Run Go unit tests
 test-race: ## Run Go tests with the race detector enabled
 	go test -race -count=1 ./...
 
-test-rls: ## Run Postgres RLS, ingestion, ledger, routing & zero-drop worker integration tests as baas_app
-	BAAS_REQUIRE_DB_TESTS=1 \
-	BAAS_TEST_MIGRATOR_DATABASE_URL=$${BAAS_TEST_MIGRATOR_DATABASE_URL:-postgres://baas_migrator:baas_migrator_dev@127.0.0.1:5432/baas?sslmode=disable} \
-	BAAS_TEST_APP_DATABASE_URL=$${BAAS_TEST_APP_DATABASE_URL:-postgres://baas_app:baas_app_dev@127.0.0.1:5432/baas?sslmode=disable} \
+test-rls: ## Run Postgres RLS, ingestion, ledger, routing & zero-drop worker integration tests as bronze_app
+	BRONZE_REQUIRE_DB_TESTS=1 \
+	BRONZE_TEST_MIGRATOR_DATABASE_URL=$${BRONZE_TEST_MIGRATOR_DATABASE_URL:-postgres://bronze_migrator:bronze_migrator_dev@127.0.0.1:5432/bronze?sslmode=disable} \
+	BRONZE_TEST_APP_DATABASE_URL=$${BRONZE_TEST_APP_DATABASE_URL:-postgres://bronze_app:bronze_app_dev@127.0.0.1:5432/bronze?sslmode=disable} \
 	go test -p 1 -race -count=1 -v ./internal/db ./internal/ingest ./internal/queue ./internal/ledger ./internal/routing -run 'Test(RLS|Ingest|ZeroDrop|Ledger|Routing)Integration'
 
 sqlc: ## Regenerate type-safe Go code from db/queries via sqlc
@@ -59,21 +59,21 @@ sqlc-check: ## Verify generated sqlc code matches db/migrations and db/queries (
 	(cd "$$tmp" && sqlc generate --no-remote); \
 	diff -ruN internal/db/sqlcgen "$$tmp/internal/db/sqlcgen"
 
-migrate-up: ## Apply goose and River database migrations (requires BAAS_MIGRATOR_DATABASE_URL)
-	go run ./cmd/baas migrate up
+migrate-up: ## Apply goose and River database migrations (requires BRONZE_MIGRATOR_DATABASE_URL)
+	go run ./cmd/bronze migrate up
 
-migrate-down: ## Roll back the latest goose database migration (requires BAAS_MIGRATOR_DATABASE_URL)
-	go run ./cmd/baas migrate down
+migrate-down: ## Roll back the latest goose database migration (requires BRONZE_MIGRATOR_DATABASE_URL)
+	go run ./cmd/bronze migrate down
 
 openapi: ## Regenerate api/openapi.json from Huma route definitions
 	@mkdir -p $(dir $(OPENAPI_FILE))
-	go run ./cmd/baas openapi --out $(OPENAPI_FILE)
+	go run ./cmd/bronze openapi --out $(OPENAPI_FILE)
 
 openapi-check: ## Verify api/openapi.json matches the current Huma OpenAPI 3.1 spec
 	@set -eu; \
 	tmp="$$(mktemp)"; \
 	trap 'rm -f "$$tmp"' EXIT; \
-	go run ./cmd/baas openapi --out "$$tmp" && \
+	go run ./cmd/bronze openapi --out "$$tmp" && \
 	diff -u $(OPENAPI_FILE) "$$tmp"
 
 gitleaks: ## Run gitleaks secret scan locally

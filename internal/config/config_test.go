@@ -13,7 +13,7 @@ import (
 func TestSecretRedaction(t *testing.T) {
 	t.Parallel()
 
-	const syntheticCredential = "postgres://baas_app:synthetic_not_a_real_credential@localhost:5432/baas"
+	const syntheticCredential = "postgres://bronze_app:synthetic_not_a_real_credential@localhost:5432/bronze"
 	secret := Secret(syntheticCredential)
 
 	if got := secret.Value(); got != syntheticCredential {
@@ -43,7 +43,7 @@ func TestSecretRedaction(t *testing.T) {
 	// Verify logging an entire Config struct in JSON and text never leaks credentials.
 	cfg := Defaults()
 	cfg.DatabaseURL = secret
-	cfg.MigratorDatabaseURL = Secret("postgres://baas_migrator:synthetic_migrator_secret@localhost:5432/baas")
+	cfg.MigratorDatabaseURL = Secret("postgres://bronze_migrator:synthetic_migrator_secret@localhost:5432/bronze")
 	cfg.EncryptionKey = Secret("synthetic_encryption_key_do_not_log")
 	cfg.RedisURL = Secret("redis://:synthetic_redis_secret@localhost:6379/0")
 
@@ -83,21 +83,21 @@ func TestLoadFromLookup(t *testing.T) {
 	t.Parallel()
 
 	env := map[string]string{
-		"BAAS_HTTP_ADDR":               "127.0.0.1:9090",
-		"BAAS_LOG_LEVEL":               "DEBUG",
-		"BAAS_LOG_FORMAT":              "TEXT",
-		"BAAS_DATABASE_URL":            "postgres://baas_app:dev@127.0.0.1:5432/baas",
-		"BAAS_DB_SIMPLE_PROTOCOL":      "true",
-		"BAAS_DB_MAX_CONNS":            "30",
-		"BAAS_DB_MIN_CONNS":            "5",
-		"BAAS_RIVER_SCHEMA":            "river_custom",
-		"BAAS_RIVER_POLL_ONLY":         "true",
-		"BAAS_HTTP_READ_TIMEOUT":       "20s",
-		"BAAS_MAX_INGEST_BODY_BYTES":   "2097152",
-		"BAAS_ENCRYPTION_KEY":          "synthetic_key_value",
-		"BAAS_ENCRYPTION_KEY_VERSION":  "2",
-		"BAAS_SOURCE_CACHE_TTL":        "90s",
-		"BAAS_SOURCE_REFRESH_COOLDOWN": "10s",
+		"BRONZE_HTTP_ADDR":               "127.0.0.1:9090",
+		"BRONZE_LOG_LEVEL":               "DEBUG",
+		"BRONZE_LOG_FORMAT":              "TEXT",
+		"BRONZE_DATABASE_URL":            "postgres://bronze_app:dev@127.0.0.1:5432/bronze",
+		"BRONZE_DB_SIMPLE_PROTOCOL":      "true",
+		"BRONZE_DB_MAX_CONNS":            "30",
+		"BRONZE_DB_MIN_CONNS":            "5",
+		"BRONZE_RIVER_SCHEMA":            "river_custom",
+		"BRONZE_RIVER_POLL_ONLY":         "true",
+		"BRONZE_HTTP_READ_TIMEOUT":       "20s",
+		"BRONZE_MAX_INGEST_BODY_BYTES":   "2097152",
+		"BRONZE_ENCRYPTION_KEY":          "synthetic_key_value",
+		"BRONZE_ENCRYPTION_KEY_VERSION":  "2",
+		"BRONZE_SOURCE_CACHE_TTL":        "90s",
+		"BRONZE_SOURCE_REFRESH_COOLDOWN": "10s",
 	}
 
 	cfg, err := Load(func(k string) (string, bool) {
@@ -146,47 +146,47 @@ func TestLoadValidationErrors(t *testing.T) {
 	}{
 		{
 			name: "invalid log level",
-			env:  map[string]string{"BAAS_LOG_LEVEL": "trace"},
+			env:  map[string]string{"BRONZE_LOG_LEVEL": "trace"},
 		},
 		{
 			name: "warning alias rejected",
-			env:  map[string]string{"BAAS_LOG_LEVEL": "warning"},
+			env:  map[string]string{"BRONZE_LOG_LEVEL": "warning"},
 		},
 		{
 			name: "invalid log format",
-			env:  map[string]string{"BAAS_LOG_FORMAT": "xml"},
+			env:  map[string]string{"BRONZE_LOG_FORMAT": "xml"},
 		},
 		{
 			name: "invalid bool",
-			env:  map[string]string{"BAAS_DB_SIMPLE_PROTOCOL": "notabool"},
+			env:  map[string]string{"BRONZE_DB_SIMPLE_PROTOCOL": "notabool"},
 		},
 		{
 			name: "min conns greater than max conns",
-			env:  map[string]string{"BAAS_DB_MIN_CONNS": "25", "BAAS_DB_MAX_CONNS": "10"},
+			env:  map[string]string{"BRONZE_DB_MIN_CONNS": "25", "BRONZE_DB_MAX_CONNS": "10"},
 		},
 		{
 			name: "non-positive timeout",
-			env:  map[string]string{"BAAS_HTTP_READ_TIMEOUT": "0s"},
+			env:  map[string]string{"BRONZE_HTTP_READ_TIMEOUT": "0s"},
 		},
 		{
 			name: "unsafe river schema",
-			env:  map[string]string{"BAAS_RIVER_SCHEMA": "river;DROP SCHEMA public"},
+			env:  map[string]string{"BRONZE_RIVER_SCHEMA": "river;DROP SCHEMA public"},
 		},
 		{
 			name: "uppercase river schema",
-			env:  map[string]string{"BAAS_RIVER_SCHEMA": "River"},
+			env:  map[string]string{"BRONZE_RIVER_SCHEMA": "River"},
 		},
 		{
 			name: "non-positive encryption key version",
-			env:  map[string]string{"BAAS_ENCRYPTION_KEY_VERSION": "0"},
+			env:  map[string]string{"BRONZE_ENCRYPTION_KEY_VERSION": "0"},
 		},
 		{
 			name: "non-positive source cache ttl",
-			env:  map[string]string{"BAAS_SOURCE_CACHE_TTL": "0s"},
+			env:  map[string]string{"BRONZE_SOURCE_CACHE_TTL": "0s"},
 		},
 		{
 			name: "negative source refresh cooldown",
-			env:  map[string]string{"BAAS_SOURCE_REFRESH_COOLDOWN": "-1s"},
+			env:  map[string]string{"BRONZE_SOURCE_REFRESH_COOLDOWN": "-1s"},
 		},
 	}
 

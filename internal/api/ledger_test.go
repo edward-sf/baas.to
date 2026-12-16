@@ -12,9 +12,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/ledger"
-	"github.com/edward-sf/baas.to/internal/logging"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/ledger"
+	"github.com/living-metal/bronze/internal/logging"
 )
 
 type stubAuth struct {
@@ -104,9 +104,9 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 	entryID := uuid.Must(uuid.NewV7())
 	now := time.Date(2025, 4, 1, 12, 0, 0, 0, time.UTC)
 
-	readToken := "baas_live_syn12345_syntheticsecretreadtokenvalue"
-	adminToken := "baas_live_synadmin_syntheticsecretadmintokenval"
-	ingestOnlyToken := "baas_live_syn67890_syntheticsecretingestonlytoken"
+	readToken := "brz_live_syn12345_syntheticsecretreadtokenvalue"
+	adminToken := "brz_live_synadmin_syntheticsecretadmintokenval"
+	ingestOnlyToken := "brz_live_syn67890_syntheticsecretingestonlytoken"
 
 	store := &stubLedgerStore{
 		events: map[uuid.UUID]ledger.CanonicalEventRecord{
@@ -213,7 +213,7 @@ func TestLedgerQueryEndpointsAuthValidationAndResponses(t *testing.T) {
 	if r := doReq("/v1/events", ""); r.Code != http.StatusUnauthorized || r.Header().Get("WWW-Authenticate") == "" {
 		t.Fatalf("missing auth status = %d, www-auth = %q, want 401 with WWW-Authenticate", r.Code, r.Header().Get("WWW-Authenticate"))
 	}
-	if r := doReq("/v1/events", "baas_live_unknown_secretvalue1234"); r.Code != http.StatusUnauthorized {
+	if r := doReq("/v1/events", "brz_live_unknown_secretvalue1234"); r.Code != http.StatusUnauthorized {
 		t.Fatalf("unknown key status = %d, want 401", r.Code)
 	}
 	if r := doReq("/v1/transactions", ingestOnlyToken); r.Code != http.StatusForbidden {
@@ -339,7 +339,7 @@ func TestParseBearerTokenEdgeCases(t *testing.T) {
 	}{
 		{header: "Bearer tok123", want: "tok123", ok: true},
 		{header: "bearer   tok123  ", want: "tok123", ok: true},
-		{header: "BEARER baas_live_abc_def", want: "baas_live_abc_def", ok: true},
+		{header: "BEARER brz_live_abc_def", want: "brz_live_abc_def", ok: true},
 		{header: "", want: "", ok: false},
 		{header: "Bearer ", want: "", ok: false},
 		{header: "Basic dXNlcjpwYXNz", want: "", ok: false},

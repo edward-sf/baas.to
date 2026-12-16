@@ -19,15 +19,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"github.com/edward-sf/baas.to/db/migrations"
-	"github.com/edward-sf/baas.to/internal/api"
-	"github.com/edward-sf/baas.to/internal/config"
-	"github.com/edward-sf/baas.to/internal/crypto"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
-	"github.com/edward-sf/baas.to/internal/ingest"
-	"github.com/edward-sf/baas.to/internal/logging"
-	"github.com/edward-sf/baas.to/internal/queue"
+	"github.com/living-metal/bronze/db/migrations"
+	"github.com/living-metal/bronze/internal/api"
+	"github.com/living-metal/bronze/internal/config"
+	"github.com/living-metal/bronze/internal/crypto"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/db/sqlcgen"
+	"github.com/living-metal/bronze/internal/ingest"
+	"github.com/living-metal/bronze/internal/logging"
+	"github.com/living-metal/bronze/internal/queue"
 )
 
 type syncBuffer struct {
@@ -108,13 +108,13 @@ func (w instrumentedNormalizeWorker) Work(ctx context.Context, job *river.Job[qu
 func setupZeroDropPools(t *testing.T) (migratorPool, appPool *pgxpool.Pool) {
 	t.Helper()
 
-	migratorURL := os.Getenv("BAAS_TEST_MIGRATOR_DATABASE_URL")
-	appURL := os.Getenv("BAAS_TEST_APP_DATABASE_URL")
+	migratorURL := os.Getenv("BRONZE_TEST_MIGRATOR_DATABASE_URL")
+	appURL := os.Getenv("BRONZE_TEST_APP_DATABASE_URL")
 	if migratorURL == "" || appURL == "" {
-		if os.Getenv("BAAS_REQUIRE_DB_TESTS") == "1" {
-			t.Fatal("BAAS_REQUIRE_DB_TESTS=1 but DB test URLs are unset")
+		if os.Getenv("BRONZE_REQUIRE_DB_TESTS") == "1" {
+			t.Fatal("BRONZE_REQUIRE_DB_TESTS=1 but DB test URLs are unset")
 		}
-		t.Skip("skipping zero-drop worker integration tests: set BAAS_TEST_MIGRATOR_DATABASE_URL and BAAS_TEST_APP_DATABASE_URL")
+		t.Skip("skipping zero-drop worker integration tests: set BRONZE_TEST_MIGRATOR_DATABASE_URL and BRONZE_TEST_APP_DATABASE_URL")
 	}
 
 	ctx := t.Context()
@@ -135,7 +135,7 @@ func setupZeroDropPools(t *testing.T) (migratorPool, appPool *pgxpool.Pool) {
 
 	appPool, err = db.NewPool(ctx, db.PoolConfig{DatabaseURL: config.Secret(appURL), MaxConns: 12, MinConns: 2})
 	if err != nil {
-		t.Fatalf("connect baas_app pool: %v", err)
+		t.Fatalf("connect bronze_app pool: %v", err)
 	}
 	t.Cleanup(appPool.Close)
 

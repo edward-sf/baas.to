@@ -1,4 +1,4 @@
-// Package domain defines baas.to's provider-agnostic financial domain contracts,
+// Package domain defines Bronze's provider-agnostic financial domain contracts,
 // exact integer minor-unit money types, ISO-4217 currency validation, and monotonic
 // transaction state rules.
 package domain

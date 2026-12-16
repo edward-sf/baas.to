@@ -18,28 +18,28 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 
-	"github.com/edward-sf/baas.to/db/migrations"
-	"github.com/edward-sf/baas.to/internal/api"
-	"github.com/edward-sf/baas.to/internal/config"
-	"github.com/edward-sf/baas.to/internal/crypto"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
-	"github.com/edward-sf/baas.to/internal/domain"
-	"github.com/edward-sf/baas.to/internal/ingest"
-	"github.com/edward-sf/baas.to/internal/ledger"
-	"github.com/edward-sf/baas.to/internal/queue"
+	"github.com/living-metal/bronze/db/migrations"
+	"github.com/living-metal/bronze/internal/api"
+	"github.com/living-metal/bronze/internal/config"
+	"github.com/living-metal/bronze/internal/crypto"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/db/sqlcgen"
+	"github.com/living-metal/bronze/internal/domain"
+	"github.com/living-metal/bronze/internal/ingest"
+	"github.com/living-metal/bronze/internal/ledger"
+	"github.com/living-metal/bronze/internal/queue"
 )
 
 func setupLedgerTestPools(t *testing.T) (migratorPool, appPool *pgxpool.Pool) {
 	t.Helper()
 
-	migratorURL := os.Getenv("BAAS_TEST_MIGRATOR_DATABASE_URL")
-	appURL := os.Getenv("BAAS_TEST_APP_DATABASE_URL")
+	migratorURL := os.Getenv("BRONZE_TEST_MIGRATOR_DATABASE_URL")
+	appURL := os.Getenv("BRONZE_TEST_APP_DATABASE_URL")
 	if migratorURL == "" || appURL == "" {
-		if os.Getenv("BAAS_REQUIRE_DB_TESTS") == "1" {
-			t.Fatal("BAAS_REQUIRE_DB_TESTS=1 but BAAS_TEST_MIGRATOR_DATABASE_URL or BAAS_TEST_APP_DATABASE_URL is unset")
+		if os.Getenv("BRONZE_REQUIRE_DB_TESTS") == "1" {
+			t.Fatal("BRONZE_REQUIRE_DB_TESTS=1 but BRONZE_TEST_MIGRATOR_DATABASE_URL or BRONZE_TEST_APP_DATABASE_URL is unset")
 		}
-		t.Skip("skipping postgres ledger integration tests: set BAAS_TEST_MIGRATOR_DATABASE_URL and BAAS_TEST_APP_DATABASE_URL")
+		t.Skip("skipping postgres ledger integration tests: set BRONZE_TEST_MIGRATOR_DATABASE_URL and BRONZE_TEST_APP_DATABASE_URL")
 	}
 
 	ctx := t.Context()
@@ -66,7 +66,7 @@ func setupLedgerTestPools(t *testing.T) (migratorPool, appPool *pgxpool.Pool) {
 		MinConns:    1,
 	})
 	if err != nil {
-		t.Fatalf("connect baas_app pool: %v", err)
+		t.Fatalf("connect bronze_app pool: %v", err)
 	}
 	t.Cleanup(appPool.Close)
 
@@ -81,8 +81,8 @@ func setupLedgerTestPools(t *testing.T) (migratorPool, appPool *pgxpool.Pool) {
 	).Scan(&roleName, &bypassRLS, &superUser); roleErr != nil {
 		t.Fatalf("inspect app role: %v", roleErr)
 	}
-	if roleName != "baas_app" || bypassRLS || superUser {
-		t.Fatalf("ledger integration tests must run as baas_app (NOBYPASSRLS, NOSUPERUSER); got role=%q bypassrls=%v superuser=%v", roleName, bypassRLS, superUser)
+	if roleName != "bronze_app" || bypassRLS || superUser {
+		t.Fatalf("ledger integration tests must run as bronze_app (NOBYPASSRLS, NOSUPERUSER); got role=%q bypassrls=%v superuser=%v", roleName, bypassRLS, superUser)
 	}
 
 	return migratorPool, appPool
@@ -428,7 +428,7 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 		t.Fatalf("concurrent NormalizeRawEvent errors = (%v, %v)", concErrs[0], concErrs[1])
 	}
 
-	// 5. Verify baas_app RLS fail-closed behavior, cross-tenant FK enforcement, and append-only immutability triggers.
+	// 5. Verify bronze_app RLS fail-closed behavior, cross-tenant FK enforcement, and append-only immutability triggers.
 	var unsetEvents, unsetEntries, unsetTxs int
 	if qErr := appPool.QueryRow(ctx, "SELECT count(*) FROM public.canonical_events").Scan(&unsetEvents); qErr != nil {
 		t.Fatalf("unset RLS SELECT canonical_events error = %v", qErr)
@@ -443,7 +443,7 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 		t.Fatalf("unset RLS context leaked rows: events=%d entries=%d txs=%d", unsetEvents, unsetEntries, unsetTxs)
 	}
 
-	// Append-only UPDATE/DELETE enforcement as baas_app (SQLSTATE 42501 permission denied).
+	// Append-only UPDATE/DELETE enforcement as bronze_app (SQLSTATE 42501 permission denied).
 	assertPGCode := func(err error, wantCode, label string) {
 		t.Helper()
 		if err == nil {
@@ -491,11 +491,11 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 		label string
 		sql   string
 	}{
-		{label: "UPDATE canonical_events as baas_app", sql: "UPDATE public.canonical_events SET event_type = 'payment.failed'"},
-		{label: "DELETE canonical_events as baas_app", sql: "DELETE FROM public.canonical_events"},
-		{label: "UPDATE ledger_entries as baas_app", sql: "UPDATE public.ledger_entries SET amount_minor = 0"},
-		{label: "DELETE ledger_entries as baas_app", sql: "DELETE FROM public.ledger_entries"},
-		{label: "DELETE transactions as baas_app", sql: "DELETE FROM public.transactions"},
+		{label: "UPDATE canonical_events as bronze_app", sql: "UPDATE public.canonical_events SET event_type = 'payment.failed'"},
+		{label: "DELETE canonical_events as bronze_app", sql: "DELETE FROM public.canonical_events"},
+		{label: "UPDATE ledger_entries as bronze_app", sql: "UPDATE public.ledger_entries SET amount_minor = 0"},
+		{label: "DELETE ledger_entries as bronze_app", sql: "DELETE FROM public.ledger_entries"},
+		{label: "DELETE transactions as bronze_app", sql: "DELETE FROM public.transactions"},
 	} {
 		dmlErr := db.WithTenantTx(ctx, appPool, tenantALive, func(txCtx context.Context, tx pgx.Tx) error {
 			_, execErr := tx.Exec(txCtx, dml.sql)
@@ -504,15 +504,15 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 		assertPGCode(dmlErr, "42501", dml.label)
 	}
 
-	// Verify append-only triggers ALSO block baas_migrator (table owner) with SQLSTATE 55000!
+	// Verify append-only triggers ALSO block bronze_migrator (table owner) with SQLSTATE 55000!
 	_, ownerDelLE := migratorPool.Exec(ctx, "DELETE FROM public.ledger_entries WHERE tenant_id = $1", tenantA)
-	assertPGCode(ownerDelLE, "55000", "DELETE ledger_entries as baas_migrator")
+	assertPGCode(ownerDelLE, "55000", "DELETE ledger_entries as bronze_migrator")
 	_, ownerUpdCE := migratorPool.Exec(ctx, "UPDATE public.canonical_events SET event_type = 'payment.failed' WHERE tenant_id = $1", tenantA)
-	assertPGCode(ownerUpdCE, "55000", "UPDATE canonical_events as baas_migrator")
+	assertPGCode(ownerUpdCE, "55000", "UPDATE canonical_events as bronze_migrator")
 	_, ownerDelTx := migratorPool.Exec(ctx, "DELETE FROM public.transactions WHERE tenant_id = $1", tenantA)
-	assertPGCode(ownerDelTx, "55000", "DELETE transactions as baas_migrator")
+	assertPGCode(ownerDelTx, "55000", "DELETE transactions as bronze_migrator")
 
-	// 6. Exercise all 5 Huma REST endpoints end-to-end against live baas_app Postgres + PostgresKeyAuthenticator!
+	// 6. Exercise all 5 Huma REST endpoints end-to-end against live bronze_app Postgres + PostgresKeyAuthenticator!
 	// Provision admin, expired, and revoked keys for live auth edge-case coverage.
 	keyALiveAdmin := provisionAPIKey(tenantALive, []string{"admin"})
 	provisionKeyWithState := func(tCtx db.TenantContext, expiresAt *time.Time, revoke bool) string {
@@ -788,7 +788,7 @@ func TestLedgerIntegrationNormalizationProjectionRLSAndAPIs(t *testing.T) {
 
 	// 7. PgBouncer transaction-pooler compatibility: verify SimpleProtocol=true works with PostgresQueryStore & PostgresKeyAuthenticator.
 	simplePool, err := db.NewPool(ctx, db.PoolConfig{
-		DatabaseURL:    config.Secret(os.Getenv("BAAS_TEST_APP_DATABASE_URL")),
+		DatabaseURL:    config.Secret(os.Getenv("BRONZE_TEST_APP_DATABASE_URL")),
 		SimpleProtocol: true,
 		MaxConns:       2,
 		MinConns:       1,

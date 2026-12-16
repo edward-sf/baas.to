@@ -103,11 +103,11 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres_ci_password
-          POSTGRES_DB: baas
+          POSTGRES_DB: bronze
         ports:
           - 5432:5432
         options: >-
-          --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d baas"
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d bronze"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
@@ -121,15 +121,15 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Bootstrap baas_migrator and baas_app roles
+      - name: Bootstrap bronze_migrator and bronze_app roles
         env:
           PGPASSWORD: postgres_ci_password
         run: |
           command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client)
-          psql -h 127.0.0.1 -p 5432 -U postgres -d baas -v ON_ERROR_STOP=1 \
+          psql -h 127.0.0.1 -p 5432 -U postgres -d bronze -v ON_ERROR_STOP=1 \
             -f docker/postgres/init/01-init-roles.sql
 
-      - name: Run baas_app RLS integration tests
+      - name: Run bronze_app RLS integration tests
         run: make test-rls
 
   gitleaks:

@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/db"
+	"github.com/living-metal/bronze/internal/db"
 )
 
 func TestRouteValidationAndLogRedaction(t *testing.T) {
@@ -60,7 +60,7 @@ func TestRouteValidationAndLogRedaction(t *testing.T) {
 	}
 	for _, badHdrs := range []map[string]string{
 		{"Host": "evil.example.com"},
-		{"X-Baas-Signature": "spoof"},
+		{"X-Bronze-Signature": "spoof"},
 		{"Proxy-Authorization": "Basic abc"},
 		{"Content-Type": "text/plain"},
 		{"Content-Encoding": "gzip"},
@@ -122,7 +122,7 @@ func TestRouteValidationAndLogRedaction(t *testing.T) {
 	// Log/String/GoString redaction on signing secrets
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
-	secretVal := "baas_sig_synthetic_never_log_me_1234567890"
+	secretVal := "brz_sig_synthetic_never_log_me_1234567890"
 	createdRec := CreatedRouteRecord{
 		RouteRecord:   RouteRecord{ID: uuid.Must(uuid.NewV7()), TenantID: uuid.Must(uuid.NewV7()), Environment: "live", Name: "Sink"},
 		SigningSecret: secretVal,

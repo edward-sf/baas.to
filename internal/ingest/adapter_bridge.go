@@ -9,11 +9,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/edward-sf/baas.to/internal/adapter"
-	"github.com/edward-sf/baas.to/internal/adapter/customhmac"
-	"github.com/edward-sf/baas.to/internal/adapter/stripe"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
+	"github.com/living-metal/bronze/internal/adapter"
+	"github.com/living-metal/bronze/internal/adapter/customhmac"
+	"github.com/living-metal/bronze/internal/adapter/stripe"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/db/sqlcgen"
 )
 
 const (

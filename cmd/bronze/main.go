@@ -1,4 +1,4 @@
-// Command baas is the unified single-binary entrypoint for the baas.to financial webhook hub.
+// Command bronze is the unified single-binary entrypoint for the Bronze financial webhook hub.
 package main
 
 import (
@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/edward-sf/baas.to/internal/cli"
+	"github.com/living-metal/bronze/internal/cli"
 )
 
 func main() {

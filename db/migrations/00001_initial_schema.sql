@@ -1,6 +1,6 @@
 -- +goose Up
--- Initial provider-agnostic multi-tenant PostgreSQL 16+ schema for baas.to (v0.1.0).
--- Executed by baas_migrator (table owner); runtime API and workers connect as baas_app (NOBYPASSRLS).
+-- Initial provider-agnostic multi-tenant PostgreSQL 16+ schema for Bronze (v0.1.0).
+-- Executed by bronze_migrator (table owner); runtime API and workers connect as bronze_app (NOBYPASSRLS).
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION public.prevent_append_only_mutation()
@@ -16,7 +16,7 @@ $$;
 -- +goose StatementEnd
 
 -- 1. Tenants: logical multi-tenant isolation boundary (scoped across sandbox and live environments).
--- Runtime baas_app has SELECT-only access so sandbox sessions cannot suspend live tenants or self-unsuspend.
+-- Runtime bronze_app has SELECT-only access so sandbox sessions cannot suspend live tenants or self-unsuspend.
 CREATE TABLE public.tenants (
   id UUID PRIMARY KEY,
   name TEXT NOT NULL CHECK (char_length(trim(name)) > 0),
@@ -31,21 +31,21 @@ ALTER TABLE public.tenants FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY tenants_tenant_isolation ON public.tenants
   FOR SELECT
-  TO baas_app
+  TO bronze_app
   USING (
     id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND NULLIF(current_setting('app.environment', true), '') IN ('sandbox', 'live')
   );
 
--- Control-plane / bootstrap access for baas_migrator (tenant provisioning, status changes, and SECURITY DEFINER lookups).
+-- Control-plane / bootstrap access for bronze_migrator (tenant provisioning, status changes, and SECURITY DEFINER lookups).
 CREATE POLICY tenants_migrator_admin ON public.tenants
   FOR ALL
-  TO baas_migrator
+  TO bronze_migrator
   USING (true)
   WITH CHECK (true);
 
 REVOKE ALL ON TABLE public.tenants FROM PUBLIC;
-GRANT SELECT ON TABLE public.tenants TO baas_app;
+GRANT SELECT ON TABLE public.tenants TO bronze_app;
 
 -- 2. API Keys: per-key salted hashes with unique public prefixes, explicit scopes, and env-aligned prefixes.
 CREATE TABLE public.api_keys (
@@ -53,7 +53,7 @@ CREATE TABLE public.api_keys (
   tenant_id UUID NOT NULL REFERENCES public.tenants(id) ON DELETE RESTRICT,
   environment TEXT NOT NULL CHECK (environment IN ('sandbox', 'live')),
   name TEXT NOT NULL CHECK (char_length(trim(name)) > 0),
-  key_prefix TEXT NOT NULL UNIQUE CHECK (key_prefix ~ '^baas_(live|test)_[a-zA-Z0-9]{4,16}$'),
+  key_prefix TEXT NOT NULL UNIQUE CHECK (key_prefix ~ '^brz_(live|test)_[a-zA-Z0-9]{4,16}$'),
   key_salt BYTEA NOT NULL CHECK (octet_length(key_salt) >= 16),
   key_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(key_hash) = 32),
   scopes TEXT[] NOT NULL CHECK (
@@ -66,8 +66,8 @@ CREATE TABLE public.api_keys (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT api_keys_env_prefix_match CHECK (
-    (environment = 'live' AND starts_with(key_prefix, 'baas_live_'))
-    OR (environment = 'sandbox' AND starts_with(key_prefix, 'baas_test_'))
+    (environment = 'live' AND starts_with(key_prefix, 'brz_live_'))
+    OR (environment = 'sandbox' AND starts_with(key_prefix, 'brz_test_'))
   )
 );
 
@@ -78,7 +78,7 @@ ALTER TABLE public.api_keys FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY api_keys_tenant_isolation ON public.api_keys
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -90,11 +90,11 @@ CREATE POLICY api_keys_tenant_isolation ON public.api_keys
 
 CREATE POLICY api_keys_bootstrap_select ON public.api_keys
   FOR SELECT
-  TO baas_migrator
+  TO bronze_migrator
   USING (true);
 
 REVOKE ALL ON TABLE public.api_keys FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.api_keys TO baas_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.api_keys TO bronze_app;
 
 -- 3. Sources: inbound provider webhook endpoints with AES-256-GCM encrypted dual signing secrets.
 CREATE TABLE public.sources (
@@ -132,7 +132,7 @@ ALTER TABLE public.sources FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY sources_tenant_isolation ON public.sources
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -144,11 +144,11 @@ CREATE POLICY sources_tenant_isolation ON public.sources
 
 CREATE POLICY sources_bootstrap_select ON public.sources
   FOR SELECT
-  TO baas_migrator
+  TO bronze_migrator
   USING (true);
 
 REVOKE ALL ON TABLE public.sources FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.sources TO baas_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.sources TO bronze_app;
 
 -- 4. Raw Event Dedup: narrow, unpartitioned global idempotency index.
 -- Keeps global deduplication safe even when raw_events is range-partitioned by created_at.
@@ -173,7 +173,7 @@ ALTER TABLE public.raw_event_dedup FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY raw_event_dedup_tenant_isolation ON public.raw_event_dedup
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -184,7 +184,7 @@ CREATE POLICY raw_event_dedup_tenant_isolation ON public.raw_event_dedup
   );
 
 REVOKE ALL ON TABLE public.raw_event_dedup FROM PUBLIC;
-GRANT SELECT, INSERT ON TABLE public.raw_event_dedup TO baas_app;
+GRANT SELECT, INSERT ON TABLE public.raw_event_dedup TO bronze_app;
 
 -- 5. Raw Events: strictly append-only archive of verified inbound webhooks.
 -- Uses application-generated UUIDv7 and partition-ready composite PK (created_at, id).
@@ -226,7 +226,7 @@ ALTER TABLE public.raw_events FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY raw_events_tenant_isolation ON public.raw_events
   FOR ALL
-  TO baas_app
+  TO bronze_app
   USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND environment = NULLIF(current_setting('app.environment', true), '')
@@ -237,10 +237,10 @@ CREATE POLICY raw_events_tenant_isolation ON public.raw_events
   );
 
 REVOKE ALL ON TABLE public.raw_events FROM PUBLIC;
-GRANT SELECT, INSERT ON TABLE public.raw_events TO baas_app;
+GRANT SELECT, INSERT ON TABLE public.raw_events TO bronze_app;
 
 -- 6. Narrow SECURITY DEFINER pre-auth bootstrap functions (locked search_path = pg_catalog, public, pg_temp).
--- Allows baas_app to resolve tenant context before RLS session variables can be set, without BYPASSRLS.
+-- Allows bronze_app to resolve tenant context before RLS session variables can be set, without BYPASSRLS.
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION public.resolve_source_context(p_source_id UUID)
@@ -286,7 +286,7 @@ $$;
 -- +goose StatementEnd
 
 REVOKE ALL ON FUNCTION public.resolve_source_context(UUID) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.resolve_source_context(UUID) TO baas_app, baas_migrator;
+GRANT EXECUTE ON FUNCTION public.resolve_source_context(UUID) TO bronze_app, bronze_migrator;
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION public.authenticate_api_key(p_key_prefix TEXT)
@@ -323,7 +323,7 @@ $$;
 -- +goose StatementEnd
 
 REVOKE ALL ON FUNCTION public.authenticate_api_key(TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.authenticate_api_key(TEXT) TO baas_app, baas_migrator;
+GRANT EXECUTE ON FUNCTION public.authenticate_api_key(TEXT) TO bronze_app, bronze_migrator;
 
 -- +goose Down
 DROP FUNCTION IF EXISTS public.authenticate_api_key(TEXT);

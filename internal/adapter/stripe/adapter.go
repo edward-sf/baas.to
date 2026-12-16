@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/edward-sf/baas.to/internal/adapter"
-	"github.com/edward-sf/baas.to/internal/domain"
+	"github.com/living-metal/bronze/internal/adapter"
+	"github.com/living-metal/bronze/internal/domain"
 )
 
 // Adapter implements adapter.ProviderAdapter for Stripe Payments, Connect, and Treasury.

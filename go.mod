@@ -1,4 +1,4 @@
-module github.com/edward-sf/baas.to
+module github.com/living-metal/bronze
 
 go 1.26.10
 

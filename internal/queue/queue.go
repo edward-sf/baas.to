@@ -25,7 +25,7 @@ const DefaultQueueMaxWorkers = 25
 // Never rename persisted JobArgs.Kind() values once deployed.
 const NoopJobKind = "system.noop"
 
-// NoopJobArgs is a minimal system job registered by default so baas worker can
+// NoopJobArgs is a minimal system job registered by default so bronze worker can
 // boot cleanly prior to domain workers being wired in subsequent milestones.
 type NoopJobArgs struct{}
 
@@ -78,7 +78,7 @@ type Config struct {
 	Queues            map[string]river.QueueConfig
 }
 
-// NewInsertOnlyConfig builds a River config for baas serve (Queues: nil),
+// NewInsertOnlyConfig builds a River config for bronze serve (Queues: nil),
 // ensuring no LISTEN connection is opened so API nodes stay PgBouncer-safe.
 func NewInsertOnlyConfig(cfg Config) *river.Config {
 	return &river.Config{
@@ -88,7 +88,7 @@ func NewInsertOnlyConfig(cfg Config) *river.Config {
 	}
 }
 
-// NewWorkerConfig builds a River config for baas worker with optional PollOnly
+// NewWorkerConfig builds a River config for bronze worker with optional PollOnly
 // mode for transaction-pooled PostgreSQL deployments.
 func NewWorkerConfig(workers *river.Workers, cfg Config) *river.Config {
 	queues := cfg.Queues

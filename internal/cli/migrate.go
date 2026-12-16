@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/edward-sf/baas.to/db/migrations"
-	"github.com/edward-sf/baas.to/internal/db"
+	"github.com/living-metal/bronze/db/migrations"
+	"github.com/living-metal/bronze/internal/db"
 )
 
 func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
@@ -20,7 +20,7 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 
 	migrateCmd := &cobra.Command{
 		Use:   "migrate",
-		Short: "Run PostgreSQL goose and River schema migrations using baas_migrator",
+		Short: "Run PostgreSQL goose and River schema migrations using bronze_migrator",
 	}
 
 	migrateCmd.PersistentFlags().StringVar(&migrationsDir, "dir", "", "Optional directory overriding embedded goose SQL migrations")
@@ -34,7 +34,7 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 			if cfg.MigratorDatabaseURL.IsEmpty() {
-				return errors.New("BAAS_MIGRATOR_DATABASE_URL is required to run migrations as baas_migrator")
+				return errors.New("BRONZE_MIGRATOR_DATABASE_URL is required to run migrations as bronze_migrator")
 			}
 			migrationsFS, sourceLabel, err := resolveMigrationsFS(migrationsDir)
 			if err != nil {
@@ -80,7 +80,7 @@ func newMigrateCmd(rootOpts *rootOptions) *cobra.Command {
 				return err
 			}
 			if cfg.MigratorDatabaseURL.IsEmpty() {
-				return errors.New("BAAS_MIGRATOR_DATABASE_URL is required to roll back migrations as baas_migrator")
+				return errors.New("BRONZE_MIGRATOR_DATABASE_URL is required to roll back migrations as bronze_migrator")
 			}
 			migrationsFS, sourceLabel, err := resolveMigrationsFS(migrationsDir)
 			if err != nil {

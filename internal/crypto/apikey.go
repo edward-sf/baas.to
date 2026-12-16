@@ -20,18 +20,18 @@ const (
 	maxAPIKeySecretLen    = 128
 )
 
-// ErrInvalidAPIKeyFormat indicates an API key token does not match baas_(live|test)_<prefix>_<secret>.
+// ErrInvalidAPIKeyFormat indicates an API key token does not match brz_(live|test)_<prefix>_<secret>.
 var ErrInvalidAPIKeyFormat = errors.New("invalid api key format")
 
-// GenerateAPIKey generates a new environment-prefixed API key (`baas_live_...` or `baas_test_...`)
+// GenerateAPIKey generates a new environment-prefixed API key (`brz_live_...` or `brz_test_...`)
 // along with its unique public prefix, 16-byte random salt, and 32-byte HMAC-SHA-256 digest.
 func GenerateAPIKey(environment string) (plaintext, prefix string, salt, hash []byte, err error) {
 	var envTag string
 	switch environment {
 	case "live":
-		envTag = "baas_live_"
+		envTag = "brz_live_"
 	case "sandbox":
-		envTag = "baas_test_"
+		envTag = "brz_test_"
 	default:
 		return "", "", nil, nil, fmt.Errorf("invalid api key environment %q: must be sandbox or live", environment)
 	}
@@ -57,8 +57,8 @@ func GenerateAPIKey(environment string) (plaintext, prefix string, salt, hash []
 }
 
 // ParseAPIKeyPrefix validates the structural format of a bearer API key token
-// (`baas_live_<pub>_<secret>` or `baas_test_<pub>_<secret>`) and returns its public
-// `key_prefix` (`baas_live_<pub>` / `baas_test_<pub>`) for database lookup.
+// (`brz_live_<pub>_<secret>` or `brz_test_<pub>_<secret>`) and returns its public
+// `key_prefix` (`brz_live_<pub>` / `brz_test_<pub>`) for database lookup.
 func ParseAPIKeyPrefix(token string) (string, error) {
 	if token == "" || strings.TrimSpace(token) != token {
 		return "", ErrInvalidAPIKeyFormat
@@ -66,11 +66,11 @@ func ParseAPIKeyPrefix(token string) (string, error) {
 
 	var envTag, rest string
 	switch {
-	case strings.HasPrefix(token, "baas_live_"):
-		envTag = "baas_live_"
+	case strings.HasPrefix(token, "brz_live_"):
+		envTag = "brz_live_"
 		rest = token[len(envTag):]
-	case strings.HasPrefix(token, "baas_test_"):
-		envTag = "baas_test_"
+	case strings.HasPrefix(token, "brz_test_"):
+		envTag = "brz_test_"
 		rest = token[len(envTag):]
 	default:
 		return "", ErrInvalidAPIKeyFormat

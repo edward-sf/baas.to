@@ -14,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/edward-sf/baas.to/internal/crypto"
-	"github.com/edward-sf/baas.to/internal/db"
-	"github.com/edward-sf/baas.to/internal/db/sqlcgen"
-	"github.com/edward-sf/baas.to/internal/ledger"
+	"github.com/living-metal/bronze/internal/crypto"
+	"github.com/living-metal/bronze/internal/db"
+	"github.com/living-metal/bronze/internal/db/sqlcgen"
+	"github.com/living-metal/bronze/internal/ledger"
 )
 
 // Store defines the tenant-scoped routing CRUD and delivery/DLQ query interface used by HTTP API handlers.
@@ -33,7 +33,7 @@ type Store interface {
 	ListDeadLetterEvents(ctx context.Context, tenantCtx db.TenantContext, filter DLQFilter) (DeadLetterEventPage, error)
 }
 
-// PostgresStore implements Store against PostgreSQL under baas_app RLS via db.WithTenantTx.
+// PostgresStore implements Store against PostgreSQL under bronze_app RLS via db.WithTenantTx.
 type PostgresStore struct {
 	pool    *pgxpool.Pool
 	keyring *crypto.Keyring

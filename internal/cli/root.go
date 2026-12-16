@@ -1,4 +1,4 @@
-// Package cli implements the single-binary cobra command tree for baas.
+// Package cli implements the single-binary cobra command tree for bronze.
 package cli
 
 import (
@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/edward-sf/baas.to/internal/config"
-	"github.com/edward-sf/baas.to/internal/logging"
+	"github.com/living-metal/bronze/internal/config"
+	"github.com/living-metal/bronze/internal/logging"
 )
 
 type rootOptions struct {
@@ -17,14 +17,14 @@ type rootOptions struct {
 	logFormat string
 }
 
-// NewRootCmd builds the top-level cobra command for the baas binary.
+// NewRootCmd builds the top-level cobra command for the bronze binary.
 func NewRootCmd() *cobra.Command {
 	opts := &rootOptions{}
 
 	cmd := &cobra.Command{
-		Use:           "baas",
-		Short:         "baas.to — Open-source financial webhook hub",
-		Long:          "baas.to is a single-binary financial webhook ingestion, canonical ledger, and SSRF-safe fan-out routing engine backed by PostgreSQL 16+ and River.",
+		Use:           "bronze",
+		Short:         "Bronze — Open-source financial webhook hub (Living Metal)",
+		Long:          "Bronze (by Living Metal) is a single-binary financial webhook ingestion, canonical ledger, and SSRF-safe fan-out routing engine backed by PostgreSQL 16+ and River.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}

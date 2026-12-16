@@ -164,7 +164,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Optional static custom outbound HTTP headers (reserved/X-Baas-* disallowed).",
+            "description": "Optional static custom outbound HTTP headers (reserved/X-Bronze-* disallowed).",
             "type": "object"
           },
           "max_attempts": {
@@ -667,7 +667,7 @@
             "type": "string"
           },
           "delivery_id": {
-            "description": "Per-attempt delivery UUID sent in X-Baas-Delivery-Id.",
+            "description": "Per-attempt delivery UUID sent in X-Bronze-Delivery-Id.",
             "format": "uuid",
             "type": "string"
           },
@@ -700,7 +700,7 @@
             "type": "string"
           },
           "idempotency_key": {
-            "description": "Stable idempotency key sent in X-Baas-Idempotency-Key across retries and replays.",
+            "description": "Stable idempotency key sent in X-Bronze-Idempotency-Key across retries and replays.",
             "type": "string"
           },
           "is_replay": {
@@ -1702,7 +1702,7 @@
     "securitySchemes": {
       "bearerAuth": {
         "bearerFormat": "opaque",
-        "description": "Tenant- and environment-scoped API key (baas_live_... or baas_test_...) with `read`, `replay`, or `admin` scope.",
+        "description": "Tenant- and environment-scoped API key (brz_live_... or brz_test_...) with `read`, `replay`, or `admin` scope.",
         "scheme": "bearer",
         "type": "http"
       }
@@ -1710,14 +1710,14 @@
   },
   "info": {
     "description": "Open-source financial webhook hub with zero-drop Postgres ingestion, canonical ledger recording, and SSRF-safe fan-out routing.",
-    "title": "baas.to API",
+    "title": "Bronze API",
     "version": "0.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
     "/healthz": {
       "get": {
-        "description": "Reports whether the baas HTTP process is alive.",
+        "description": "Reports whether the bronze HTTP process is alive.",
         "operationId": "get-healthz",
         "responses": {
           "200": {
